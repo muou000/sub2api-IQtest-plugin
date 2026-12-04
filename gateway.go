@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"local.sub2api/iqtest/internal/modeltrace"
+)
+
+const (
+	maxModels       = 4
+	maxResponseSize = 2 << 20
+	minConfidence   = 0.80
+)
+
+var errIncomplete = errors.New("response not completed")
+
+type gateway struct {
+	endpoint string
+	client   *http.Client
+}
+
+type checkResult struct {
+	Model          string   `json:"model"`
+	Status         string   `json:"status"`
+	PredictedModel string   `json:"predicted_model,omitempty"`
+	Confidence     *float64 `json:"confidence,omitempty"`
+	ParsedCount    *int     `json:"parsed_count,omitempty"`
+	ExpectedCount  int      `json:"expected_count,omitempty"`
+	ElapsedMS      int64    `json:"elapsed_ms"`
+	Error          string   `json:"error,omitempty"`
+}
+
+func newGateway(endpoint string, timeout time.Duration) *gateway {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &gateway{endpoint: endpoint, client: &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		// The key stays with the operator-configured gateway, including on 30x.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func newPayload(model string) (json.RawMessage, int, error) {
+	challenge, err := modeltrace.NewModelTraceChallenge()
+	if err != nil {
+		return nil, 0, err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"model": model, "stream": true, "store": false,
+		"input": []map[string]string{{"role": "user", "content": challenge.Prompt}},
+	})
+	return payload, challenge.ExpectedCount, err
+}
+
+func (g *gateway) check(ctx context.Context, key, model, clientIP string) (result checkResult) {
+	start := time.Now()
+	result = checkResult{Model: model, Status: "error"}
+	defer func() { result.ElapsedMS = time.Since(start).Milliseconds() }()
+
+	payload, count, err := newPayload(model)
+	if err != nil {
+		result.Error = "生成检测题失败，请重试。"
+		return result
+	}
+	result.ExpectedCount = count
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		result.Error = "Sub2API 网关地址无效。"
+		return result
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("X-Forwarded-For", clientIP)
+	req.Header.Set("X-Real-IP", clientIP)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		result.Error = gatewayError(ctx, err)
+		return result
+	}
+	defer resp.Body.Close()
+	return resultForResponse(ctx, result, resp)
+}
+
+func resultForResponse(ctx context.Context, result checkResult, resp *http.Response) checkResult {
+	if resp.StatusCode != http.StatusOK {
+		result.Error = gatewayStatus(resp.StatusCode)
+		return result
+	}
+
+	text, err := responseText(resp)
+	if err != nil {
+		if errors.Is(err, errIncomplete) {
+			result.Status = "inconclusive"
+			result.Error = "未收到完整的模型回复，请重试。"
+		} else {
+			result.Error = gatewayError(ctx, err)
+		}
+		return result
+	}
+	prediction, err := modeltrace.ModelTracePredict(text, result.ExpectedCount)
+	result.ParsedCount = &prediction.ParsedCount
+	if err != nil {
+		result.Status = "inconclusive"
+		result.Error = "回复中可用于分析的整数不足。"
+		return result
+	}
+	result.PredictedModel = prediction.Model
+	result.Confidence = &prediction.Probability
+	switch {
+	case prediction.Probability < minConfidence:
+		result.Status = "inconclusive"
+		result.Error = "指纹匹配分数未达到 80% 的展示阈值。"
+	case prediction.Model == result.Model:
+		result.Status = "match"
+	default:
+		result.Status = "mismatch"
+	}
+	return result
+}
+
+func gatewayStatus(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "Sub2API 拒绝了此 API 密钥，请检查密钥是否正确、有效。"
+	case http.StatusPaymentRequired:
+		return "余额或订阅额度不足，请检查 Sub2API 账户。"
+	case http.StatusForbidden:
+		return "Sub2API 拒绝访问，请检查密钥分组、模型权限或 IP 限制。"
+	case http.StatusTooManyRequests:
+		return "Sub2API 限流或额度不足，请检查用量后重试。"
+	case http.StatusNotFound:
+		return "Sub2API 未找到模型或 Responses 接口。"
+	default:
+		return fmt.Sprintf("Sub2API 请求失败（HTTP %d），请检查模型和网关状态。", status)
+	}
+}
+
+func gatewayError(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "Sub2API 响应超时，请稍后重试。"
+	case ctx.Err() != nil:
+		return "检测请求已取消。"
+	default:
+		return "读取 Sub2API 响应失败，请检查网关状态。"
+	}
+}
+
+type responsesOutput struct {
+	Status     string `json:"status"`
+	OutputText string `json:"output_text"`
+	Output     []struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"output"`
+}
+
+func (o responsesOutput) text() string {
+	if o.OutputText != "" {
+		return o.OutputText
+	}
+	var parts []string
+	for _, item := range o.Output {
+		for _, part := range item.Content {
+			if part.Type == "output_text" {
+				parts = append(parts, part.Text)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func responseText(resp *http.Response) (string, error) {
+	body := &io.LimitedReader{R: resp.Body, N: maxResponseSize + 1}
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaType == "text/event-stream" {
+		return streamText(body)
+	}
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxResponseSize {
+		return "", errors.New("response too large")
+	}
+	var output responsesOutput
+	if err := json.Unmarshal(raw, &output); err != nil {
+		return "", err
+	}
+	if output.Status != "completed" {
+		return "", errIncomplete
+	}
+	return output.text(), nil
+}
+
+func streamText(body *io.LimitedReader) (string, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 4096), maxResponseSize)
+	var data []string
+	var eventType string
+	var deltas, completedParts strings.Builder
+	for scanner.Scan() {
+		if body.N == 0 {
+			return "", errors.New("response too large")
+		}
+		line := scanner.Text()
+		if line != "" {
+			key, value, _ := strings.Cut(line, ":")
+			value = strings.TrimPrefix(value, " ")
+			switch key {
+			case "data":
+				data = append(data, value)
+			case "event":
+				eventType = value
+			}
+			continue
+		}
+		payload := strings.Join(data, "\n")
+		fallbackType := eventType
+		data, eventType = nil, ""
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			break
+		}
+		var event struct {
+			Type     string          `json:"type"`
+			Delta    string          `json:"delta"`
+			Text     string          `json:"text"`
+			Response responsesOutput `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return "", err
+		}
+		if event.Type == "" {
+			event.Type = fallbackType
+		}
+		switch event.Type {
+		case "response.output_text.delta":
+			deltas.WriteString(event.Delta)
+		case "response.output_text.done":
+			completedParts.WriteString(event.Text)
+			completedParts.WriteByte('\n')
+		case "response.completed", "response.done", "response.finished":
+			if event.Response.Status != "" && event.Response.Status != "completed" {
+				return "", errIncomplete
+			}
+			if text := event.Response.text(); text != "" {
+				return text, nil
+			}
+			if text := strings.TrimSpace(completedParts.String()); text != "" {
+				return text, nil
+			}
+			return deltas.String(), nil
+		case "response.failed", "response.incomplete", "response.cancelled", "response.error", "error":
+			return "", errIncomplete
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	if body.N == 0 {
+		return "", errors.New("response too large")
+	}
+	return "", errIncomplete
+}

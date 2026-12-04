@@ -1,0 +1,7 @@
+# ModelTrace provenance
+
+The Go challenge generator and scorer in this package come from the ModelTrace port in [sub2api-excel2api-plugin, commit `ea32f88a64ac625164c5cf9313c0b24bc4addb75`](https://github.com/1812095643/sub2api-excel2api-plugin/tree/ea32f88a64ac625164c5cf9313c0b24bc4addb75/internal/modeltrace). That project's [notice](https://github.com/1812095643/sub2api-excel2api-plugin/blob/ea32f88a64ac625164c5cf9313c0b24bc4addb75/NOTICE.md) credits the ModelTrace implementation in Sub4API v1.1.3.
+
+The original [xqy2006/ModelTrace snapshot](https://github.com/xqy2006/ModelTrace/tree/55a2e4a55170423b484d701e9a82ab62b268c811) supplies the [challenge templates](https://github.com/xqy2006/ModelTrace/blob/55a2e4a55170423b484d701e9a82ab62b268c811/static/challenge-browser.js) and [unified fingerprint bank](https://github.com/xqy2006/ModelTrace/blob/55a2e4a55170423b484d701e9a82ab62b268c811/data/unified_bank.json). The embedded bank matches that snapshot byte-for-byte (Git blob `17565aaaa17e8921c3b975720fb18aad570cee87`). Copyright (c) 2026 xqy2006. See the retained [MIT license](modeltrace_LICENSE).
+
+The local scorer uses only the embedded bank. Its returned `Probability` is the winning candidate's temperature-scaled softmax score for a single response, relative to all 16 labels in this bank, including Claude labels. The score measures fingerprint similarity within this candidate set. Inputs from an unenrolled model are also assigned a candidate when enough valid numbers are parsed.

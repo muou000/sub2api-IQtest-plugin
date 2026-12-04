@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>模型降智检测</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="intro">
+      <div class="intro-copy">
+        <h1>模型降智检测</h1>
+        <p>比对模型回答的统计指纹，查看采样结果是否与所选模型一致。</p>
+      </div>
+      <div class="trace" aria-hidden="true">
+        <div class="trace-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <section class="panel setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">检测设置</h2>
+        <noscript><p class="notice notice-error">请启用 JavaScript 后使用检测工具。</p></noscript>
+        <form id="check-form" method="post">
+          <div class="form-field">
+            <label class="field-label" for="api-key">Sub2API API 密钥</label>
+            <input id="api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="输入你的 API 密钥" aria-describedby="key-help" required>
+            <p class="hint" id="key-help">密钥仅随检测请求发送，页面不会保存。</p>
+          </div>
+
+          <fieldset id="model-fieldset" aria-describedby="model-help" disabled>
+            <legend>待检测模型</legend>
+            <div class="model-meta">
+              <p class="hint" id="model-help">请选择要检测的模型。</p>
+              <span class="selection-count" id="selection-count" aria-live="polite" hidden></span>
+            </div>
+            <p class="hint" id="config-status" role="status">正在加载模型列表…</p>
+            <div id="model-options" class="model-options"></div>
+          </fieldset>
+          <button class="secondary-button" type="button" id="retry-config" hidden>重新加载模型</button>
+
+          <p class="notice" id="quota-note"><span class="notice-mark" aria-hidden="true">i</span><span>检测会发起模型请求，并消耗 API 密钥对应的额度。</span></p>
+          <button class="run-button" id="run-check" type="submit" aria-describedby="quota-note" disabled><span id="run-label">开始检测</span><span aria-hidden="true">→</span></button>
+          <p class="notice notice-error" id="form-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section class="panel output" aria-labelledby="results-title">
+        <h2 id="results-title">检测结果</h2>
+        <p class="output-status" id="output-status" role="status">选择模型并开始检测后，结果将显示在这里。</p>
+        <div class="results-area" id="results-area" aria-busy="false">
+          <div class="empty-art" id="empty-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <ul class="result-list" id="result-list" hidden></ul>
+        </div>
+      </section>
+    </div>
+
+    <aside class="method" aria-labelledby="method-title">
+      <h2 id="method-title">如何解读结果</h2>
+      <p>指纹来自统计采样，分数仅用于判断采样结果是否与所选模型一致。指纹不匹配时，建议稍后重复检测，结合多次结果判断。</p>
+    </aside>
+  </main>
+</body>
+</html>
