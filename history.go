@@ -11,10 +11,19 @@ import (
 	"time"
 )
 
+type groupRun struct {
+	GroupID   int64         `json:"group_id,string"`
+	GroupName string        `json:"group_name"`
+	Results   []checkResult `json:"results"`
+	Error     string        `json:"error,omitempty"`
+}
+
 type runRecord struct {
 	StartedAt   time.Time     `json:"started_at"`
 	CompletedAt time.Time     `json:"completed_at"`
-	Results     []checkResult `json:"results"`
+	Groups      []groupRun    `json:"groups,omitempty"`
+	Results     []checkResult `json:"results,omitempty"`
+	Error       string        `json:"error,omitempty"`
 }
 
 type historyData struct {
@@ -69,9 +78,27 @@ func (s *historyStore) add(record runRecord, cutoff time.Time) error {
 }
 
 func (s *historyStore) page(cutoff time.Time, page int) ([]runRecord, int, int) {
+	return s.groupPage(cutoff, page, 0)
+}
+
+func (s *historyStore) groupPage(cutoff time.Time, page int, groupID int64) ([]runRecord, int, int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	records := activeRecords(s.data.Records, cutoff)
+	if groupID > 0 {
+		filtered := make([]runRecord, 0)
+		for _, record := range records {
+			for _, group := range record.Groups {
+				if group.GroupID == groupID {
+					filtered = append(filtered, runRecord{
+						StartedAt: record.StartedAt, CompletedAt: record.CompletedAt, Groups: []groupRun{group},
+					})
+					break
+				}
+			}
+		}
+		records = filtered
+	}
 	if len(records) == 0 {
 		return []runRecord{}, 1, 0
 	}

@@ -12,7 +12,7 @@
   <main>
     <header class="heading">
       <h1>降智检测配置</h1>
-      <p>设置模型和检测计划，用户从 Sub2API 侧栏查看近期结果。</p>
+      <p>设置 OpenAI OAuth 分组、模型和检测计划，用户从 Sub2API 侧栏查看近期结果。</p>
     </header>
 
     <section class="panel" aria-labelledby="runtime-title">
@@ -27,6 +27,7 @@
         <div><dt>报告路径</dt><dd><code id="runtime-path">/iqtest/</code></dd></div>
       </dl>
       <p class="hint runtime-detail" id="runtime-message" hidden></p>
+      <p class="notice runtime-detail is-error" id="runtime-error" role="status" hidden></p>
     </section>
 
     <section class="panel" aria-labelledby="settings-title">
@@ -39,23 +40,24 @@
           <legend class="visually-hidden">检测服务配置</legend>
           <label class="toggle">
             <input type="checkbox" id="enabled" name="enabled">
-            <span><strong>启用定时检测</strong><small>检测请求计入下方密钥所属的 Sub2API 账户用量。</small></span>
+            <span><strong>启用定时检测</strong><small>检测使用所选分组内可调度的 OpenAI OAuth 账号。</small></span>
           </label>
 
           <div class="fields">
-            <div class="field">
-              <label for="gateway-url">Sub2API 网关地址</label>
-              <input type="url" id="gateway-url" name="gateway_url" value="http://127.0.0.1:8080" spellcheck="false" required>
-            </div>
-            <div class="field">
-              <label for="api-key">Sub2API API 密钥</label>
-              <input type="password" id="api-key" name="api_key" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="key-hint">
-              <p class="hint" id="key-hint">请使用有权限访问下方模型的专用密钥。</p>
-            </div>
+            <fieldset class="field full-width group-picker" aria-describedby="groups-hint">
+              <legend>检测分组</legend>
+              <p class="hint" id="groups-hint">留空或取消选择时，自动检测所有可用的 OpenAI OAuth 分组。</p>
+              <p class="hint group-status" id="groups-status" role="status">正在读取可用分组…</p>
+              <p class="notice is-error" id="discovery-error" role="status" hidden></p>
+              <div class="group-options" id="group-options" hidden></div>
+              <label for="group-ids">分组 ID</label>
+              <input type="text" id="group-ids" name="group_ids" placeholder="自动选择" spellcheck="false" aria-describedby="group-ids-hint">
+              <p class="hint" id="group-ids-hint">也可手动输入数字 ID，多个 ID 用逗号分隔。</p>
+            </fieldset>
             <div class="field full-width">
               <label for="models">检测模型</label>
-              <textarea id="models" name="models" rows="3" placeholder="gpt-5.4&#10;gpt-5.5" spellcheck="false" aria-describedby="models-hint"></textarea>
-              <p class="hint" id="models-hint">每行填写一个模型，也可以用逗号分隔。未校准的模型只显示可用性，指纹结果留空。</p>
+              <textarea id="models" name="models" rows="3" placeholder="gpt-6-sol" spellcheck="false" aria-describedby="models-hint"></textarea>
+              <p class="hint" id="models-hint">留空时使用 gpt-6-sol。多个模型按换行或逗号分隔。未校准的模型仅显示可用性。</p>
             </div>
             <div class="field">
               <label for="interval">检测间隔</label>
@@ -81,6 +83,7 @@
         <div class="form-actions">
           <button type="submit" id="save" disabled>保存配置</button>
           <button type="button" class="secondary" id="reload" hidden>重新加载</button>
+          <button type="button" class="secondary" id="verify-save" hidden>核对配置</button>
           <p id="config-status" role="status" aria-live="polite">正在加载配置…</p>
         </div>
       </form>

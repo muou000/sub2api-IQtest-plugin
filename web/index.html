@@ -32,8 +32,16 @@
 
     <section class="history" aria-labelledby="history-title">
       <div class="history-heading">
-        <h2 id="history-title" tabindex="-1">近期记录</h2>
-        <p class="updated" id="updated" hidden></p>
+        <div>
+          <h2 id="history-title" tabindex="-1">近期记录</h2>
+          <p class="updated" id="updated" hidden></p>
+        </div>
+        <label class="history-filter" id="group-filter-label" hidden>
+          <span>分组</span>
+          <select id="group-filter" aria-controls="report-groups">
+            <option value="">全部分组</option>
+          </select>
+        </label>
       </div>
       <noscript><p class="notice">请启用 JavaScript 以查看近期记录。</p></noscript>
       <div class="notice notice-error" id="load-error" hidden>
@@ -42,12 +50,12 @@
       </div>
       <div id="history-content" aria-busy="true">
         <p class="notice empty" id="history-state" role="status">正在加载检测记录…</p>
-        <ol class="batches" id="batches" hidden></ol>
+        <div class="report-groups" id="report-groups" hidden></div>
       </div>
       <nav class="pagination" id="pagination" aria-label="检测记录分页" hidden>
-        <button type="button" id="previous" aria-controls="batches">上一页</button>
+        <button type="button" id="previous" aria-controls="report-groups">上一页</button>
         <span id="page-label" aria-live="polite"></span>
-        <button type="button" id="next" aria-controls="batches">下一页</button>
+        <button type="button" id="next" aria-controls="report-groups">下一页</button>
       </nav>
     </section>
 

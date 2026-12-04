@@ -52,7 +52,16 @@ func (a *application) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			page = value
 		}
-		writeJSON(w, http.StatusOK, a.runner.snapshot(page))
+		var groupID int64
+		if selected := r.URL.Query().Get("group"); selected != "" {
+			id, err := strconv.ParseInt(selected, 10, 64)
+			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != selected {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "分组 ID 应为正整数。"})
+				return
+			}
+			groupID = id
+		}
+		writeJSON(w, http.StatusOK, a.runner.snapshotForGroup(page, groupID))
 	default:
 		http.NotFound(w, r)
 	}

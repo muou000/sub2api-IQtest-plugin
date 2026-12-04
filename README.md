@@ -1,19 +1,19 @@
 # Sub2API 模型降智检测
 
-为 Sub2API v0.2.27 提供后台定时检测和只读报告。检测服务使用管理员配置的专用 API 密钥，通过 Sub2API 的 `/v1/responses` 调用模型，模型用量计入专用密钥对应的账户。普通用户从侧栏查看最近一轮及保留期内的历史结果。
+为 Sub2API v0.2.27 提供按分组的定时检测和只读报告。原生插件自动读取 OpenAI OAuth 账号所属的分组和可调度状态。每轮从各组抽取一个可调度账号，使用宿主授权的短期出站身份检测模型。普通用户从侧栏按分组查看近期结果。
 
 报告展示请求模型、最接近的指纹、匹配分数、样本数量和耗时。ModelTrace 使用随机数字挑战估计模型指纹。样本不足、回复未完成或 V6 指纹规则拒绝归因时，结果显示「未能判定」。V6 分数反映候选模型的归因概率，并考虑未知来源。结果可能受网关路由、模型别名和输出波动影响。 [参考项目](https://github.com/1812095643/sub2api-excel2api-plugin) · [ModelTrace 来源和授权](internal/modeltrace/PROVENANCE.md)
 
 ## 安装原生插件
 
-原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.3.0/sub2api-iqtest-0.3.0.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.3.0/sub2api-iqtest-0.3.0.trusted-publisher.yaml)
+v0.4.0 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。从 v0.3.0 升级时，在「插件管理」停用旧插件，再上传同 ID 的新包并启用。保持原来的历史文件路径可继续查看旧记录。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.0/sub2api-iqtest-0.4.0.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.0/sub2api-iqtest-0.4.0.trusted-publisher.yaml)
 
 1. 将随包提供的 `trusted-publisher.yaml` 中的发布者公钥合并到 Sub2API 主配置的 `plugins.trusted_publishers` 下，保留现有发布者条目。重启 Sub2API 以加载配置。
 2. 在「插件管理」上传 `.s2plugin`，核对签名状态，再启用插件。Sub2API v0.2.27 只允许同时启用一个 OpenAI OAuth 出站插件，灰度比例最低为 1%。命中灰度的请求会由本插件转发。首次部署可用 1% 检查 OAuth 链路。 [原生插件能力](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/pkg/pluginapi/README.md)
-3. 在插件配置页填写 Sub2API 网关地址、专用 API 密钥、模型列表、检测间隔和历史保留时长。打开「启用定时检测」并保存。默认报告监听 `127.0.0.1:8099`，首次开始检测前至少等待 20 秒。配置自旧服务迁移时，先停止旧服务，再填写服务账号可写的原历史文件绝对路径，以便复用记录。
+3. 在插件配置页打开「启用定时检测」并保存。分组留空时自动检测宿主发现的 OpenAI OAuth 分组，模型留空时检测 `gpt-6-sol`。也可指定分组和模型。默认间隔为 30 分钟，历史保留 7 天，报告监听 `127.0.0.1:8099`，首次运行前至少等待 20 秒。配置保存后，监听地址或历史文件的运行错误会显示在状态区。
 4. 将同域 `/iqtest/` 反代到插件报告端口，并把该同域完整 HTTPS 地址设置为普通用户的自定义菜单 URL。已有同域菜单时可继续使用。Sub2API 在容器内运行时，反代需要能连接容器内的报告服务。 [Nginx 示例](deploy/nginx-iqtest.conf)
 
-专用密钥由 Sub2API 在后台加密保存，报告仅展示检测结果。同一个历史文件由一个检测实例使用。浏览器可直接请求报告地址，菜单可见角色控制侧栏入口。
+宿主会提供账号所属的分组 ID，页面使用「分组 #ID」展示。Sub2API v0.2.27 的插件接口不提供分组名称、模型映射和分组网关路由。检测直接抽样组内可调度的 OpenAI OAuth 账号，调用会消耗该账号的上游额度。报告只展示分组和检测结果。浏览器可直接请求报告地址，菜单可见角色控制侧栏入口。 [宿主账号目录实现](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/internal/service/openai_plugin_account_directory.go)
 
 ## v0.2.0 独立服务安装
 
@@ -64,9 +64,9 @@
 
 ## 从旧版本升级
 
-1. 准备专用 API 密钥、模型列表和持久化路径。停止旧检测服务，启动新版本。
-2. 更新 Nginx 的 `/iqtest/` 规则，启用登录参数重定向并清除转发凭据。[Nginx 示例](deploy/nginx-iqtest.conf)
-3. 编辑原来的 `md:iqtest` 菜单项，将 URL 改为 `https://your-site/iqtest/`，保留普通用户可见。确认新页面打开后可清理原先部署的 Markdown 模板和静态 HTML 页面。
+1. 停止旧独立服务或在插件管理中停用 v0.3.0。上传并启用 v0.4.0，在插件配置页指定旧历史文件路径时可保留记录。保存时会移除旧配置中的密钥和网关地址。
+2. 确认 Nginx 的 `/iqtest/` 规则转发到新插件的报告端口，并清理菜单访问附带的登录参数。 [Nginx 示例](deploy/nginx-iqtest.conf)
+3. 原菜单可继续使用同源 `/iqtest/` URL。仍在使用 `md:iqtest` 的站点可将其改成完整同源 HTTPS 地址。报告把旧记录标记为旧版历史，新记录按分组显示。
 
 ## 从源码构建
 

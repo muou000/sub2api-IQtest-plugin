@@ -14,7 +14,9 @@ const errorMessage = document.querySelector("#error-message");
 const retry = document.querySelector("#retry");
 const historyContent = document.querySelector("#history-content");
 const historyState = document.querySelector("#history-state");
-const batches = document.querySelector("#batches");
+const groupFilterLabel = document.querySelector("#group-filter-label");
+const groupFilter = document.querySelector("#group-filter");
+const groupReport = document.querySelector("#report-groups");
 const pagination = document.querySelector("#pagination");
 const previous = document.querySelector("#previous");
 const next = document.querySelector("#next");
@@ -35,9 +37,11 @@ const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFracti
 const timeZone = dateTime.resolvedOptions().timeZone;
 if (timeZone) document.querySelector("#timezone").textContent = `显示时区 ${timeZone}`;
 
+const seenGroups = new Map();
+let groupChoices = new Map();
 let snapshot = null;
 let request = null;
-let retryPage = 1;
+let retryTarget = { page: 1, group: "" };
 let refreshTimer;
 
 function element(tag, className, text) {
@@ -82,7 +86,7 @@ function renderResult(result) {
   const heading = element("div", "result-heading");
   const status = statuses.has(result.status) ? result.status : "inconclusive";
   heading.append(
-    element("h4", "", result.model),
+    element("h5", "", result.model),
     element("span", `result-status status-${status}`, statuses.get(status)),
   );
   item.append(heading);
@@ -112,24 +116,94 @@ function renderResult(result) {
   return item;
 }
 
-function renderBatch(record) {
+function renderBatch({ started_at, completed_at, results, error }) {
   const item = element("li", "batch");
   const header = element("div", "batch-heading");
-  const title = element("h3");
-  title.append(element("span", "batch-label", "开始于"), readTime(record.started_at));
+  const title = element("h4");
+  title.append(element("span", "batch-label", "开始于"), readTime(started_at));
   const completed = element("p", "batch-completed");
-  completed.append(element("span", "batch-label", "完成于"), readTime(record.completed_at));
+  completed.append(element("span", "batch-label", "完成于"), readTime(completed_at));
   header.append(title, completed);
   item.append(header);
-  if (record.results.length) {
+  if (error) item.append(element("p", "batch-error", error));
+  if (results?.length) {
     const list = element("ul", "results");
     list.setAttribute("aria-label", "本轮模型结果");
-    list.append(...record.results.map(renderResult));
+    list.append(...results.map(renderResult));
     item.append(list);
-  } else {
+  } else if (!error) {
     item.append(element("p", "result-note", "本轮暂无模型结果。"));
   }
   return item;
+}
+
+function renderSection(title, records) {
+  const section = element("section", "report-group");
+  const heading = element("h3", "report-group-title", title);
+  const list = element("ol", "batches");
+  list.append(...records.map(renderBatch));
+  section.append(heading, list);
+  return section;
+}
+
+function updateGroupFilter(data) {
+  const choices = new Map(data.groups.map(({ id, name }) => [id, name]));
+  for (const { groups } of data.records) {
+    for (const { group_id, group_name } of groups) {
+      if (!seenGroups.has(group_id)) seenGroups.set(group_id, group_name);
+    }
+  }
+  for (const [id, name] of seenGroups) {
+    if (!choices.has(id)) choices.set(id, name);
+  }
+  if (data.group && !choices.has(data.group)) {
+    choices.set(data.group, groupChoices.get(data.group) ?? data.group);
+  }
+
+  const changed = JSON.stringify([...groupChoices]) !== JSON.stringify([...choices]);
+  if (changed) {
+    const counts = new Map();
+    for (const name of choices.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const options = [element("option", "", "全部分组")];
+    options[0].value = "";
+    for (const [id, name] of choices) {
+      const option = element("option", "", counts.get(name) > 1 ? `${name} · ${id}` : name);
+      option.value = id;
+      options.push(option);
+    }
+    groupFilter.replaceChildren(...options);
+    groupChoices = choices;
+  }
+  groupFilter.value = data.group;
+  groupFilterLabel.hidden = choices.size === 0;
+  return changed;
+}
+
+function renderReport(records) {
+  const grouped = new Map();
+  const legacy = [];
+  const roundStatus = [];
+  for (const record of records) {
+    const time = { started_at: record.started_at, completed_at: record.completed_at };
+    for (const group of record.groups) {
+      if (!grouped.has(group.group_id)) grouped.set(group.group_id, []);
+      grouped.get(group.group_id).push({ ...time, results: group.results, error: group.error });
+    }
+    if (record.groups.length === 0 && record.results) {
+      legacy.push(record);
+    } else if (record.error || record.groups.length === 0) {
+      roundStatus.push({ ...time, error: record.error });
+    }
+  }
+
+  const sections = [];
+  for (const [id, rounds] of grouped) {
+    const option = Array.from(groupFilter.options).find((item) => item.value === id);
+    sections.push(renderSection(option?.textContent ?? id, rounds));
+  }
+  if (legacy.length) sections.push(renderSection("早期记录", legacy));
+  if (roundStatus.length) sections.push(renderSection("批次状态", roundStatus));
+  groupReport.replaceChildren(...sections);
 }
 
 function pageCount(data) {
@@ -148,13 +222,15 @@ function render(data) {
   modelList.replaceChildren(...data.models.map((model) => element("li", "", model)));
   models.hidden = data.models.length === 0;
 
-  if (JSON.stringify(snapshot?.records) !== JSON.stringify(data.records)) {
-    batches.replaceChildren(...data.records.map(renderBatch));
+  const groupsChanged = updateGroupFilter(data);
+  if (groupsChanged || JSON.stringify(snapshot?.records) !== JSON.stringify(data.records)) {
+    renderReport(data.records);
   }
-  batches.hidden = data.records.length === 0;
+  groupReport.hidden = data.records.length === 0;
   historyState.hidden = data.records.length > 0;
   if (!historyState.hidden) {
-    const message = data.running ? "检测进行中，完成后将在此显示。" : "保留时段内暂无检测记录。";
+    let message = data.group ? "所选分组在保留时段内暂无检测记录。" : "保留时段内暂无检测记录。";
+    if (data.running) message = "检测进行中，完成后将在此显示。";
     if (historyState.textContent !== message) historyState.textContent = message;
   }
 
@@ -166,18 +242,52 @@ function render(data) {
   updated.hidden = false;
 }
 
+function isGroupID(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function publicGroupName(value, id) {
+  return typeof value === "string" && value.trim() ? value : id;
+}
+
+function readResults(value) {
+  return Array.isArray(value) ? value.filter((result) => typeof result?.model === "string") : [];
+}
+
+function readError(value) {
+  return typeof value === "string" && value.trim() ? value : "";
+}
+
 function validate(data) {
   if (!Array.isArray(data?.models) || !data.models.every((model) => typeof model === "string") ||
       typeof data.running !== "boolean" || !isCount(data.total_runs) ||
       !Number.isSafeInteger(data.page) || data.page < 1 || !Number.isSafeInteger(data.page_size) || data.page_size < 1) {
     throw new Error("Invalid history metadata");
   }
-  if (data.records === null && data.total_runs === 0) data.records = [];
-  if (!Array.isArray(data.records) || !data.records.every((record) =>
-    Array.isArray(record?.results) && record.results.every((result) => typeof result?.model === "string"))) {
+  const records = data.records ?? (data.total_runs === 0 ? [] : null);
+  if (!Array.isArray(records) || !records.every((record) => record && typeof record === "object")) {
     throw new Error("Invalid history records");
   }
-  return data;
+  return {
+    ...data,
+    group: isGroupID(data.group) ? data.group : "",
+    groups: Array.isArray(data.groups) ? data.groups.filter((item) => isGroupID(item?.id)).map(({ id, name }) => ({
+      id,
+      name: publicGroupName(name, id),
+    })) : [],
+    records: records.map((record) => ({
+      started_at: record.started_at,
+      completed_at: record.completed_at,
+      groups: Array.isArray(record.groups) ? record.groups.filter((item) => isGroupID(item?.group_id)).map((item) => ({
+        group_id: item.group_id,
+        group_name: publicGroupName(item.group_name, item.group_id),
+        results: readResults(item.results),
+        error: readError(item.error),
+      })) : [],
+      results: Array.isArray(record.results) ? readResults(record.results) : undefined,
+      error: readError(record.error),
+    })),
+  };
 }
 
 function updateControls() {
@@ -191,22 +301,25 @@ function updateControls() {
 function queueRefresh() {
   clearTimeout(refreshTimer);
   if (!document.hidden && !request && (!snapshot || snapshot.page === 1)) {
-    refreshTimer = setTimeout(() => loadPage(1, true), snapshot?.running ? 5_000 : 30_000);
+    refreshTimer = setTimeout(() => loadPage(1, { quiet: true }), snapshot?.running ? 5_000 : 30_000);
   }
 }
 
-async function loadPage(page, quiet = false) {
+async function loadPage(page, { group = snapshot?.group ?? "", quiet = false } = {}) {
   clearTimeout(refreshTimer);
   request?.controller.abort();
   const controller = new AbortController();
   const pending = { controller, quiet };
   request = pending;
+  if (!quiet && (!group || groupChoices.has(group))) groupFilter.value = group;
   updateControls();
   const deadline = setTimeout(() => controller.abort(), 12_000);
   const resumeFocus = document.activeElement === retry;
 
   try {
-    const response = await fetch(`./api/history?page=${page}`, {
+    const params = new URLSearchParams({ page: String(page) });
+    if (group) params.set("group", group);
+    const response = await fetch(`./api/history?${params}`, {
       method: "GET",
       credentials: "omit",
       mode: "same-origin",
@@ -219,11 +332,12 @@ async function loadPage(page, quiet = false) {
     const data = validate(await response.json());
     if (request !== pending) return;
     const previousPage = snapshot?.page;
+    const previousGroup = snapshot?.group;
     render(data);
     snapshot = data;
     errorNotice.hidden = true;
     errorMessage.textContent = "";
-    if (!quiet && previousPage && previousPage !== data.page) {
+    if (!quiet && previousPage && previousPage !== data.page && previousGroup === data.group) {
       historyTitle.focus({ preventScroll: true });
       window.scrollTo(0, window.scrollY + historyTitle.getBoundingClientRect().top - 12);
     } else if (resumeFocus && document.activeElement === retry) {
@@ -231,7 +345,8 @@ async function loadPage(page, quiet = false) {
     }
   } catch {
     if (request !== pending) return;
-    retryPage = page;
+    retryTarget = { page, group };
+    groupFilter.value = snapshot?.group ?? "";
     const message = snapshot ? "暂时无法更新记录，仍显示上次加载的结果。" : "暂时无法加载检测记录，请重试。";
     if (errorMessage.textContent !== message) errorMessage.textContent = message;
     errorNotice.hidden = false;
@@ -252,8 +367,9 @@ previous.addEventListener("click", () => {
 next.addEventListener("click", () => {
   if (next.getAttribute("aria-disabled") === "false") loadPage(snapshot.page + 1);
 });
+groupFilter.addEventListener("change", () => loadPage(1, { group: groupFilter.value }));
 retry.addEventListener("click", () => {
-  if (retry.getAttribute("aria-disabled") === "false") loadPage(retryPage);
+  if (retry.getAttribute("aria-disabled") === "false") loadPage(retryTarget.page, { group: retryTarget.group });
 });
 document.addEventListener("visibilitychange", queueRefresh);
 loadPage(1);

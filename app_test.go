@@ -159,6 +159,37 @@ func TestHistoryWindowAndPagination(t *testing.T) {
 	}
 }
 
+func TestGroupHistoryFiltersBeforePaging(t *testing.T) {
+	store, err := openHistory(filepath.Join(t.TempDir(), "group-history.json"), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	rows := []runRecord{
+		{CompletedAt: now.Add(-2 * time.Minute), Results: []checkResult{{Model: "legacy"}}},
+		{CompletedAt: now.Add(-time.Minute), Groups: []groupRun{{GroupID: 8, GroupName: "分组 #8"}, {GroupID: 9, GroupName: "分组 #9"}}},
+		{CompletedAt: now, Groups: []groupRun{{GroupID: 9, GroupName: "分组 #9"}}},
+	}
+	for _, row := range rows {
+		if err := store.add(row, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config{models: []string{"gpt-6-sol"}, interval: time.Hour, window: time.Hour}
+	app := &application{runner: newScheduler(cfg, nil, store, now)}
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, pagePath+"api/history?group=8", nil))
+	var snapshot historySnapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &snapshot); err != nil || snapshot.Group != "8" || snapshot.TotalRuns != 1 ||
+		len(snapshot.Records) != 1 || len(snapshot.Records[0].Groups) != 1 || snapshot.Records[0].Groups[0].GroupID != 8 {
+		t.Fatalf("unexpected filtered snapshot: %s", w.Body.String())
+	}
+	all := app.runner.snapshot(1)
+	if all.TotalRuns != 3 || len(all.Records[2].Results) != 1 || all.Records[2].Results[0].Model != "legacy" {
+		t.Fatal("unfiltered history must preserve legacy records")
+	}
+}
+
 func TestHistoryRejectsUnrelatedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unrelated.json")
 	const original = `{"other_service":"example"}`
