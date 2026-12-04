@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 const (
 	maxParallelModels = 4
 	maxResponseSize   = 2 << 20
-	minConfidence     = 0.80
 )
 
 var errIncomplete = errors.New("response not completed")
@@ -38,6 +38,7 @@ type checkResult struct {
 	ExpectedCount  int      `json:"expected_count,omitempty"`
 	ElapsedMS      int64    `json:"elapsed_ms"`
 	Error          string   `json:"error,omitempty"`
+	Note           string   `json:"note,omitempty"`
 }
 
 func newGateway(endpoint string, timeout time.Duration) *gateway {
@@ -52,15 +53,24 @@ func newGateway(endpoint string, timeout time.Duration) *gateway {
 }
 
 func newPayload(model string) (json.RawMessage, int, error) {
-	challenge, err := modeltrace.NewModelTraceChallenge()
+	known, err := modeltrace.ModelTraceGPTModels()
 	if err != nil {
 		return nil, 0, err
 	}
+	prompt := "Respond with OK."
+	count := 0
+	if slices.Contains(known, model) {
+		challenge, err := modeltrace.NewModelTraceChallenge()
+		if err != nil {
+			return nil, 0, err
+		}
+		prompt, count = challenge.Prompt, challenge.ExpectedCount
+	}
 	payload, err := json.Marshal(map[string]any{
 		"model": model, "stream": true, "store": false,
-		"input": []map[string]string{{"role": "user", "content": challenge.Prompt}},
+		"input": []map[string]string{{"role": "user", "content": prompt}},
 	})
-	return payload, challenge.ExpectedCount, err
+	return payload, count, err
 }
 
 func (g *gateway) check(ctx context.Context, key, model string) (result checkResult) {
@@ -107,19 +117,33 @@ func resultForResponse(ctx context.Context, result checkResult, resp *http.Respo
 		}
 		return result
 	}
+	if result.ExpectedCount == 0 {
+		if strings.TrimSpace(text) == "" {
+			result.Status = "inconclusive"
+			result.Error = "网关已完成响应，回复中没有可供检查的文本。"
+		} else {
+			result.Status = "available"
+			result.Note = "Responses 调用成功。此模型暂无校准指纹。"
+		}
+		return result
+	}
 	prediction, err := modeltrace.ModelTracePredict(text, result.ExpectedCount)
 	result.ParsedCount = &prediction.ParsedCount
 	if err != nil {
 		result.Status = "inconclusive"
-		result.Error = "回复中可用于分析的整数不足。"
+		if errors.Is(err, modeltrace.ErrInsufficientNumbers) {
+			result.Error = "回复中可用于分析的整数不足。"
+		} else {
+			result.Error = "指纹引擎无法分析本轮样本。"
+		}
 		return result
 	}
 	result.PredictedModel = prediction.Model
 	result.Confidence = &prediction.Probability
 	switch {
-	case prediction.Probability < minConfidence:
+	case !prediction.Accepted:
 		result.Status = "inconclusive"
-		result.Error = "指纹匹配分数未达到 80% 的展示阈值。"
+		result.Error = "本轮样本未达到指纹库的判定条件。"
 	case prediction.Model == result.Model:
 		result.Status = "match"
 	default:

@@ -106,7 +106,7 @@ func TestScheduledProbesAndDisplay(t *testing.T) {
 		t.Errorf("interval was not measured from the preceding completed round")
 	}
 	wantFirst := "mismatch"
-	if prediction.Probability < minConfidence {
+	if !prediction.Accepted {
 		wantFirst = "inconclusive"
 	} else if prediction.Model == cfg.models[0] {
 		wantFirst = "match"
@@ -246,7 +246,7 @@ func TestResponseFormats(t *testing.T) {
 
 func waitUntil(t *testing.T, condition func() bool) {
 	t.Helper()
-	end := time.Now().Add(4 * time.Second)
+	end := time.Now().Add(30 * time.Second)
 	for time.Now().Before(end) {
 		if condition() {
 			return

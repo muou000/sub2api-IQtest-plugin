@@ -2,11 +2,22 @@
 
 为 Sub2API v0.2.27 提供后台定时检测和只读报告。检测服务使用管理员配置的专用 API 密钥，通过 Sub2API 的 `/v1/responses` 调用模型，模型用量计入专用密钥对应的账户。普通用户从侧栏查看最近一轮及保留期内的历史结果。
 
-报告展示请求模型、最接近的指纹、匹配分数、样本数量和耗时。ModelTrace 使用随机数字挑战估计模型指纹。样本不足、回复未完成或匹配分数低于 80% 时，结果显示「未能判定」。匹配分数反映当前指纹库中候选模型的相对匹配程度，可能受网关路由、模型别名和输出波动影响。[参考项目](https://github.com/1812095643/sub2api-excel2api-plugin) · [ModelTrace 来源和授权](internal/modeltrace/PROVENANCE.md)
+报告展示请求模型、最接近的指纹、匹配分数、样本数量和耗时。ModelTrace 使用随机数字挑战估计模型指纹。样本不足、回复未完成或 V6 指纹规则拒绝归因时，结果显示「未能判定」。V6 分数反映候选模型的归因概率，并考虑未知来源。结果可能受网关路由、模型别名和输出波动影响。 [参考项目](https://github.com/1812095643/sub2api-excel2api-plugin) · [ModelTrace 来源和授权](internal/modeltrace/PROVENANCE.md)
 
-## 安装
+## 安装原生插件
 
-[下载当前 Linux 安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/latest/download/sub2api-iqtest-v0.2.0-linux.tar.gz)
+原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.3.0/sub2api-iqtest-0.3.0.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.3.0/sub2api-iqtest-0.3.0.trusted-publisher.yaml)
+
+1. 将随包提供的 `trusted-publisher.yaml` 中的发布者公钥合并到 Sub2API 主配置的 `plugins.trusted_publishers` 下，保留现有发布者条目。重启 Sub2API 以加载配置。
+2. 在「插件管理」上传 `.s2plugin`，核对签名状态，再启用插件。Sub2API v0.2.27 只允许同时启用一个 OpenAI OAuth 出站插件，灰度比例最低为 1%。命中灰度的请求会由本插件转发。首次部署可用 1% 检查 OAuth 链路。 [原生插件能力](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/pkg/pluginapi/README.md)
+3. 在插件配置页填写 Sub2API 网关地址、专用 API 密钥、模型列表、检测间隔和历史保留时长。打开「启用定时检测」并保存。默认报告监听 `127.0.0.1:8099`，首次开始检测前至少等待 20 秒。配置自旧服务迁移时，先停止旧服务，再填写服务账号可写的原历史文件绝对路径，以便复用记录。
+4. 将同域 `/iqtest/` 反代到插件报告端口，并把该同域完整 HTTPS 地址设置为普通用户的自定义菜单 URL。已有同域菜单时可继续使用。Sub2API 在容器内运行时，反代需要能连接容器内的报告服务。 [Nginx 示例](deploy/nginx-iqtest.conf)
+
+专用密钥由 Sub2API 在后台加密保存，报告仅展示检测结果。同一个历史文件由一个检测实例使用。浏览器可直接请求报告地址，菜单可见角色控制侧栏入口。
+
+## v0.2.0 独立服务安装
+
+[历史发行包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.2.0/sub2api-iqtest-v0.2.0-linux.tar.gz)
 
 1. 解开 Linux 发行包，进入解压后的目录。通过 `uname -m` 确认架构，`x86_64` 使用 `linux-amd64`，`aarch64` 使用 `linux-arm64`。在部署目录创建权限为 `600` 的 `iqtest.env`，填入站点网关地址、专用 API 密钥和模型列表。网关地址应指向可信的 Sub2API 实例，同机部署可以使用 `http://127.0.0.1:8080`。将历史文件路径指向服务账号可写的持久化目录。[环境变量示例](deploy/iqtest.env.example)
 
@@ -41,7 +52,7 @@
 | `IQTEST_DATA_FILE` | 历史文件路径，默认 `./iqtest-history.json`，相对于服务的工作目录。 |
 | `IQTEST_LISTEN` | HTTP 监听地址，默认 `127.0.0.1:8099`。 |
 
-支持的模型为 `gpt-5.4`、`gpt-5.5`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-6-astra`、`gpt-6-sol` 和 `gpt-6-luna`。选择站点实际提供并允许专用密钥调用的模型。
+新版 V6 已收录 `gpt-6-astra`、`gpt-6-luna`、`gpt-6-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6.2-astra` 和 `gpt-6.2-sol`，以及库中的其他指纹模型。超出当前指纹库的模型可以配置 Responses 可用性检测，成功时显示「可用 · 待校准」。 [V6 官方模型列表](https://github.com/xqy2006/ModelTrace/blob/09a0ae5009d943aa6cb5dd3c914b83b7e70826ac/README.md)
 
 没有已保存的调度历史时，服务启动后立即进行首轮检测。重启时根据磁盘记录的上一轮完成时间恢复调度，已到期则立即运行。每轮完成后等待一个检测间隔再开始下一轮。报告只展示保留期内的结果，超期记录会清理。将历史文件放在可写的持久卷或固定目录中，升级时保留该目录。同一个历史文件只由一个检测服务实例使用，以免重复检测和覆盖历史。
 
@@ -59,18 +70,18 @@
 
 ## 从源码构建
 
-使用 Go 1.22 或更新版本运行测试和编译。打包脚本使用 Python 3 标准库，将两个 Linux 架构的二进制、部署配置和授权文件写入同一个压缩包。
+使用 Go 1.27.4 和 Python 3 构建签名包。构建脚本生成 Linux AMD64 和 ARM64 运行时、公钥配置及 SHA-256 文件。首次构建在本机用户目录生成 Ed25519 私钥，后续构建沿用同一私钥，以保持发布者身份不变。
 
 ```sh
-go test ./...
-go vet ./...
-python tools/package_linux.py
+go test -tags=s2plugin ./...
+go vet -tags=s2plugin ./...
+python tools/package_s2plugin.py
 ```
 
-在 Windows 上可以显式指定 Go 可执行文件和输出路径。
+在 Windows 上可以显式指定 Go 可执行文件。
 
 ```powershell
-python tools/package_linux.py --go 'D:\Go\bin\go.exe' --output dist/sub2api-iqtest-v0.2.0-linux.tar.gz
+python tools/package_s2plugin.py --go 'D:\Go\bin\go.exe'
 ```
 
 [ModelTrace MIT 许可证](internal/modeltrace/modeltrace_LICENSE)

@@ -186,7 +186,7 @@ h2 { font-size: 1.24rem; }
 }
 .status-match { background: var(--positive-bg); color: var(--positive); }
 .status-mismatch { background: var(--warning-bg); color: var(--warning); }
-.status-inconclusive { background: var(--neutral-bg); color: var(--neutral); }
+.status-inconclusive, .status-available { background: var(--neutral-bg); color: var(--neutral); }
 .status-error { background: var(--negative-bg); color: var(--negative); }
 .result-metrics {
   display: grid;

@@ -1,8 +1,9 @@
+//go:build !s2plugin
+
 package main
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"log"
 	"net"
@@ -12,9 +13,6 @@ import (
 	"syscall"
 	"time"
 )
-
-//go:embed web/index.html web/app.js web/style.css
-var webFiles embed.FS
 
 func main() {
 	cfg, err := loadConfig(os.Getenv)

@@ -1,115 +1,85 @@
 package modeltrace
 
 import (
-	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode"
+
+	_ "embed"
+
+	"github.com/dop251/goja"
 )
 
-const modelTraceDimension = 355
+const (
+	modelTraceDimension = 355
+	maxParsedNumbers    = 1024
+)
 
-//go:embed modeltrace_unified_bank.json
-var embeddedModelTraceBank []byte
+//go:embed modeltrace_v6_unified_bank.json
+var embeddedModelTraceBank string
 
-var modelTraceNumbers = regexp.MustCompile(`[0-9]+`)
+//go:embed modeltrace_v6_fingerprint.js
+var embeddedFingerprintCore string
+
+var (
+	modelTraceNumbers = regexp.MustCompile(`[0-9]+`)
+	moduleExports     = regexp.MustCompile(`(?m)^export `)
+
+	ErrInsufficientNumbers = errors.New("insufficient_numbers")
+	ErrExcessNumbers       = errors.New("excess_numbers")
+)
 
 type modelTraceModel struct {
 	ID     string `json:"id"`
 	Family string `json:"family"`
 }
 
-type modelTraceArtifact struct {
-	Weight               float64       `json:"weight"`
-	FeatureMean          []float64     `json:"feature_mean"`
-	FeatureScale         []float64     `json:"feature_scale"`
-	NuisanceBasis        [][]float64   `json:"nuisance_basis"`
-	Centroids            [][]float64   `json:"centroids"`
-	EnvironmentCentroids [][][]float64 `json:"environment_centroids"`
-}
-
 type modelTraceBank struct {
-	Schema string            `json:"schema"`
-	Models []modelTraceModel `json:"models"`
-	Robust struct {
-		ModelOrder    []string           `json:"model_order"`
-		Hellinger     modelTraceArtifact `json:"hellinger"`
-		OrderedBlocks modelTraceArtifact `json:"ordered_blocks"`
-	} `json:"robust"`
-	Calibration map[string]struct {
-		Beta float64 `json:"beta"`
-	} `json:"calibration"`
+	Schema   string            `json:"schema"`
+	Models   []modelTraceModel `json:"models"`
+	Portable struct {
+		Schema  string   `json:"schema"`
+		Count   int      `json:"M"`
+		Sources []string `json:"present_sources"`
+	} `json:"v6_portable"`
 }
 
+// ModelTracePrediction describes the leading candidate for a single response.
+// Probability is the V6 absolute probability including the unknown-source alternative.
+// Accepted records whether the candidate passed the upstream selective decision.
 type ModelTracePrediction struct {
-	Model       string
-	Probability float64
-	ParsedCount int
+	Model        string
+	Probability  float64
+	ParsedCount  int
+	Accepted     bool
+	RejectReason string
 }
 
 var loadModelTraceBank = sync.OnceValues(func() (*modelTraceBank, error) {
-	return parseModelTraceBank(embeddedModelTraceBank)
-})
-
-func parseModelTraceBank(data []byte) (*modelTraceBank, error) {
 	var bank modelTraceBank
-	if err := json.Unmarshal(data, &bank); err != nil {
+	if err := json.Unmarshal([]byte(embeddedModelTraceBank), &bank); err != nil {
 		return nil, err
 	}
-	if bank.Schema != "robust-number-fingerprint-bank" || len(bank.Models) == 0 || len(bank.Models) != len(bank.Robust.ModelOrder) {
-		return nil, errors.New("invalid ModelTrace bank schema")
+	if bank.Schema != "absolute-dominance-v6-bank" || bank.Portable.Schema != "absolute_dominance_v6.portable.1" ||
+		len(bank.Models) == 0 || len(bank.Models) != bank.Portable.Count || len(bank.Models) != len(bank.Portable.Sources) {
+		return nil, errors.New("invalid ModelTrace V6 bank schema")
 	}
+	seen := make(map[string]bool, len(bank.Models))
 	for index, model := range bank.Models {
-		if model.ID == "" || model.ID != bank.Robust.ModelOrder[index] {
-			return nil, errors.New("invalid ModelTrace model order")
+		if model.ID == "" || model.ID != bank.Portable.Sources[index] || seen[model.ID] {
+			return nil, errors.New("invalid ModelTrace V6 model order")
 		}
-	}
-	for _, artifact := range []struct {
-		data      modelTraceArtifact
-		dimension int
-	}{
-		{bank.Robust.Hellinger, modelTraceDimension},
-		{bank.Robust.OrderedBlocks, 74},
-	} {
-		if len(artifact.data.FeatureMean) != artifact.dimension || len(artifact.data.FeatureScale) != artifact.dimension || len(artifact.data.Centroids) != len(bank.Models) {
-			return nil, errors.New("invalid ModelTrace feature dimensions")
-		}
-		for _, scale := range artifact.data.FeatureScale {
-			if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
-				return nil, errors.New("invalid ModelTrace feature scale")
-			}
-		}
-		for _, centroid := range artifact.data.Centroids {
-			if len(centroid) != artifact.dimension {
-				return nil, errors.New("invalid ModelTrace centroid")
-			}
-		}
-		for _, basis := range artifact.data.NuisanceBasis {
-			if len(basis) != artifact.dimension {
-				return nil, errors.New("invalid ModelTrace nuisance basis")
-			}
-		}
-	}
-	for _, environment := range bank.Robust.OrderedBlocks.EnvironmentCentroids {
-		if len(environment) != len(bank.Models) {
-			return nil, errors.New("invalid ModelTrace environment")
-		}
-		for _, centroid := range environment {
-			if len(centroid) != 74 {
-				return nil, errors.New("invalid ModelTrace environment centroid")
-			}
-		}
-	}
-	if len(bank.Robust.OrderedBlocks.EnvironmentCentroids) == 0 || bank.Calibration["1"].Beta <= 0 {
-		return nil, errors.New("missing ModelTrace calibration")
+		seen[model.ID] = true
 	}
 	return &bank, nil
-}
+})
 
 // ModelTraceGPTModels lists the enrolled GPT model IDs in bank order.
 func ModelTraceGPTModels() ([]string, error) {
@@ -150,172 +120,108 @@ func modelTraceParseNumbers(text string) []int {
 	return longest
 }
 
-func modelTraceDot(left, right []float64) float64 {
-	result := 0.0
-	for index, value := range left {
-		result += value * right[index]
-	}
-	return result
-}
-
-func modelTraceNormalize(values []float64) []float64 {
-	length := math.Max(math.Sqrt(modelTraceDot(values, values)), 1e-12)
-	output := make([]float64, len(values))
-	for index, value := range values {
-		output[index] = value / length
-	}
-	return output
-}
-
-func modelTraceStandardize(values []float64) []float64 {
-	mean := 0.0
-	for _, value := range values {
-		mean += value
-	}
-	mean /= float64(len(values))
-	variance := 0.0
-	for _, value := range values {
-		variance += (value - mean) * (value - mean)
-	}
-	scale := math.Max(math.Sqrt(variance/float64(len(values))), 1e-12)
-	result := make([]float64, len(values))
-	for index, value := range values {
-		result[index] = (value - mean) / scale
-	}
-	return result
-}
-
-func modelTraceProject(feature []float64, artifact modelTraceArtifact) []float64 {
-	projected := make([]float64, len(feature))
-	for index, value := range feature {
-		projected[index] = (value - artifact.FeatureMean[index]) / artifact.FeatureScale[index]
-	}
-	return projected
-}
-
-func modelTraceSubtractBasis(values []float64, basis [][]float64) []float64 {
-	result := append([]float64(nil), values...)
-	for _, vector := range basis {
-		projection := modelTraceDot(result, vector)
-		for index := range result {
-			result[index] -= projection * vector[index]
+var scoringProgram = sync.OnceValues(func() (*goja.Program, error) {
+	// Goja executes scripts. Remove only the vendored module's export declarations.
+	source := moduleExports.ReplaceAllLiteralString(embeddedFingerprintCore, "") + `
+		const modelTraceDecodedBank = decodePortableBank(JSON.parse(modelTraceBankJSON).v6_portable);
+		function scoreModelTrace(values) {
+			return scoreV6PortablePacket([values], modelTraceDecodedBank);
 		}
-	}
-	return result
+	`
+	return goja.Compile("modeltrace_v6_fingerprint.js", source, true)
+})
+
+type scoringRuntime struct {
+	runtime *goja.Runtime
+	score   goja.Callable
 }
 
-func modelTraceCentroidScores(feature []float64, centroids [][]float64) []float64 {
-	scores := make([]float64, len(centroids))
-	for index, centroid := range centroids {
-		scores[index] = modelTraceDot(feature, centroid)
-	}
-	return scores
-}
+// A runtime and its decoded bank are reused across requests. Individual Goja
+// runtimes are confined to one scoring call at a time.
+var scoringRuntimes sync.Pool
 
-func modelTraceScores(numbers []int, bank *modelTraceBank) []float64 {
-	counts := make([]float64, modelTraceDimension)
-	for _, number := range numbers {
-		counts[number-1]++
-	}
-	hellinger := make([]float64, modelTraceDimension)
-	total := float64(len(numbers)) + 0.5*modelTraceDimension
-	for index, count := range counts {
-		hellinger[index] = math.Sqrt((count + 0.5) / total)
-	}
-	marginalArtifact := bank.Robust.Hellinger
-	projected := modelTraceNormalize(modelTraceSubtractBasis(modelTraceProject(hellinger, marginalArtifact), marginalArtifact.NuisanceBasis))
-	marginal := modelTraceStandardize(modelTraceCentroidScores(projected, marginalArtifact.Centroids))
-	orderedArtifact := bank.Robust.OrderedBlocks
-	if orderedArtifact.Weight == 0 {
-		return marginal
-	}
-	feature := make([]float64, 0, 74)
-	base, remainder, start := len(numbers)/4, len(numbers)%4, 0
-	for block := 0; block < 4; block++ {
-		size := base
-		if block < remainder {
-			size++
-		}
-		bins := make([]float64, 16)
-		for index := range bins {
-			bins[index] = 0.5
-		}
-		for _, value := range numbers[start : start+size] {
-			index := int(math.Floor(float64(value-1) / 355 * 16))
-			if index > 15 {
-				index = 15
-			}
-			bins[index]++
-		}
-		denominator := float64(size) + 8
-		for _, value := range bins {
-			feature = append(feature, math.Sqrt(value/denominator))
-		}
-		start += size
-	}
-	lastDigits := make([]float64, 10)
-	for index := range lastDigits {
-		lastDigits[index] = 0.5
-	}
-	for _, number := range numbers {
-		lastDigits[number%10]++
-	}
-	for _, value := range lastDigits {
-		feature = append(feature, math.Sqrt(value/(float64(len(numbers))+5)))
-	}
-	standardized := modelTraceProject(feature, orderedArtifact)
-	unit := modelTraceNormalize(standardized)
-	templateRaw := make([]float64, len(bank.Models))
-	for modelIndex := range templateRaw {
-		templateRaw[modelIndex] = math.Inf(-1)
-		for _, environment := range orderedArtifact.EnvironmentCentroids {
-			templateRaw[modelIndex] = math.Max(templateRaw[modelIndex], modelTraceDot(unit, environment[modelIndex]))
-		}
-	}
-	template := modelTraceStandardize(templateRaw)
-	nuisanceFeature := modelTraceNormalize(modelTraceSubtractBasis(standardized, orderedArtifact.NuisanceBasis))
-	nuisance := modelTraceStandardize(modelTraceCentroidScores(nuisanceFeature, orderedArtifact.Centroids))
-	fused := make([]float64, len(bank.Models))
-	for index := range fused {
-		fused[index] = 0.5*template[index] + 0.5*nuisance[index]
-	}
-	ordered := modelTraceStandardize(fused)
-	for index := range marginal {
-		marginal[index] = (1-orderedArtifact.Weight)*marginal[index] + orderedArtifact.Weight*ordered[index]
-	}
-	return marginal
-}
-
-// ModelTracePredict scores one response against all labels in the embedded bank.
-// Probability is the winning label's temperature-scaled softmax score.
-func ModelTracePredict(text string, expectedCount int) (ModelTracePrediction, error) {
-	bank, err := loadModelTraceBank()
+func newScoringRuntime() (*scoringRuntime, error) {
+	program, err := scoringProgram()
 	if err != nil {
+		return nil, err
+	}
+	runtime := goja.New()
+	uint8Array := runtime.Get("Uint8Array")
+	decode := func(call goja.FunctionCall) goja.Value {
+		data, err := base64.StdEncoding.DecodeString(call.Argument(0).String())
+		if err != nil {
+			panic(runtime.NewGoError(err))
+		}
+		value, err := runtime.New(uint8Array, runtime.ToValue(runtime.NewArrayBuffer(data)))
+		if err != nil {
+			panic(runtime.NewGoError(err))
+		}
+		return value
+	}
+	if err := runtime.Set("Buffer", map[string]any{"from": decode}); err != nil {
+		return nil, err
+	}
+	if err := runtime.Set("modelTraceBankJSON", embeddedModelTraceBank); err != nil {
+		return nil, err
+	}
+	if _, err := runtime.RunProgram(program); err != nil {
+		return nil, err
+	}
+	if err := runtime.Set("modelTraceBankJSON", goja.Undefined()); err != nil {
+		return nil, err
+	}
+	score, ok := goja.AssertFunction(runtime.Get("scoreModelTrace"))
+	if !ok {
+		return nil, errors.New("ModelTrace V6 scoring function is unavailable")
+	}
+	return &scoringRuntime{runtime: runtime, score: score}, nil
+}
+
+// ModelTracePredict scores a single response against the pinned upstream V6 bank.
+func ModelTracePredict(text string, expectedCount int) (ModelTracePrediction, error) {
+	if _, err := loadModelTraceBank(); err != nil {
 		return ModelTracePrediction{}, err
 	}
 	numbers := modelTraceParseNumbers(text)
+	prediction := ModelTracePrediction{ParsedCount: len(numbers)}
 	minimum := 80
 	if expectedCount > 0 {
 		minimum = max(minimum, int(math.Ceil(float64(expectedCount)*0.55)))
 	}
 	if len(numbers) < minimum {
-		return ModelTracePrediction{ParsedCount: len(numbers)}, errors.New("insufficient_numbers")
+		return prediction, ErrInsufficientNumbers
 	}
-	scores := modelTraceScores(numbers, bank)
-	beta := bank.Calibration["1"].Beta
-	maximum := math.Inf(-1)
-	for _, value := range scores {
-		maximum = math.Max(maximum, beta*value)
+	if len(numbers) > maxParsedNumbers {
+		return prediction, ErrExcessNumbers
 	}
-	weights := make([]float64, len(scores))
-	total := 0.0
-	winner := 0
-	for index, score := range scores {
-		weights[index] = math.Exp(beta*score - maximum)
-		total += weights[index]
-		if score > scores[winner] {
-			winner = index
+
+	engine, _ := scoringRuntimes.Get().(*scoringRuntime)
+	if engine == nil {
+		var err error
+		engine, err = newScoringRuntime()
+		if err != nil {
+			return prediction, fmt.Errorf("initialize ModelTrace V6: %w", err)
 		}
 	}
-	return ModelTracePrediction{Model: bank.Models[winner].ID, Probability: weights[winner] / total, ParsedCount: len(numbers)}, nil
+	values := make([]any, len(numbers))
+	for index, number := range numbers {
+		values[index] = number
+	}
+	output, err := engine.score(goja.Undefined(), engine.runtime.NewArray(values...))
+	if err != nil {
+		return prediction, fmt.Errorf("score ModelTrace V6: %w", err)
+	}
+	defer scoringRuntimes.Put(engine)
+	result := output.ToObject(engine.runtime)
+	probability := result.Get("absolute_probability").ToFloat()
+	if math.IsNaN(probability) || math.IsInf(probability, 0) || probability < 0 || probability > 1 {
+		return prediction, errors.New("invalid ModelTrace V6 probability")
+	}
+	prediction.Model = result.Get("top_candidate").String()
+	prediction.Probability = probability
+	prediction.Accepted = result.Get("decision").String() == "accept"
+	if reason := result.Get("reject_reason"); !goja.IsNull(reason) && !goja.IsUndefined(reason) {
+		prediction.RejectReason = reason.String()
+	}
+	return prediction, nil
 }

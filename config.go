@@ -4,10 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
-
-	"local.sub2api/iqtest/internal/modeltrace"
 )
 
 const gatewayTimeout = 120 * time.Second
@@ -64,29 +63,26 @@ func configuredDuration(env func(string) string, name string, fallback time.Dura
 	return duration, nil
 }
 
+var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+
 func configuredModels(setting string) ([]string, error) {
 	if strings.TrimSpace(setting) == "" {
-		return nil, errors.New("请在 IQTEST_MODELS 中设置至少一个检测模型")
-	}
-	known, err := modeltrace.ModelTraceGPTModels()
-	if err != nil || len(known) == 0 {
-		return nil, errors.New("无法读取 ModelTrace 指纹库")
-	}
-	supported := make(map[string]bool, len(known))
-	for _, model := range known {
-		supported[model] = true
+		return nil, errors.New("请设置至少一个检测模型")
 	}
 	var selected []string
 	seen := make(map[string]bool)
 	for _, raw := range strings.Split(setting, ",") {
 		model := strings.TrimSpace(raw)
-		if !supported[model] {
-			return nil, errors.New("IQTEST_MODELS 包含指纹库中未支持的模型或空模型名")
+		if !modelID.MatchString(model) {
+			return nil, errors.New("模型清单含有无效或空的模型 ID")
 		}
 		if !seen[model] {
 			selected = append(selected, model)
 			seen[model] = true
 		}
+	}
+	if len(selected) > 32 {
+		return nil, errors.New("每轮最多检测 32 个模型")
 	}
 	return selected, nil
 }

@@ -22,6 +22,7 @@ const pageLabel = document.querySelector("#page-label");
 
 const statuses = new Map([
   ["match", "指纹匹配"],
+  ["available", "可用 · 待校准"],
   ["mismatch", "指纹不匹配"],
   ["inconclusive", "未能判定"],
   ["error", "检测出错"],
@@ -102,6 +103,9 @@ function renderResult(result) {
   }
   if (isCount(result.elapsed_ms)) addMetric(metrics, "耗时", `${result.elapsed_ms} ms`);
   if (metrics.children.length) item.append(metrics);
+  if (typeof result.note === "string" && result.note) {
+    item.append(element("p", "result-note", result.note));
+  }
   if (typeof result.error === "string" && result.error) {
     item.append(element("p", "result-note", result.error));
   }

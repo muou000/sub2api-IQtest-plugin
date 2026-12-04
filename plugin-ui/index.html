@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>降智检测配置</title>
+  <link rel="stylesheet" href="./assets/styles.css">
+  <script src="./assets/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="heading">
+      <h1>降智检测配置</h1>
+      <p>设置模型和检测计划，用户从 Sub2API 侧栏查看近期结果。</p>
+    </header>
+
+    <section class="panel" aria-labelledby="runtime-title">
+      <div class="section-heading">
+        <h2 id="runtime-title">运行状态</h2>
+        <p class="badge" id="runtime-label" role="status">正在读取</p>
+      </div>
+      <dl class="runtime">
+        <div><dt>配置状态</dt><dd id="runtime-configured">—</dd></div>
+        <div><dt>下次检测</dt><dd id="runtime-next">—</dd></div>
+        <div><dt>已记录轮次</dt><dd id="runtime-count">—</dd></div>
+        <div><dt>报告路径</dt><dd><code id="runtime-path">/iqtest/</code></dd></div>
+      </dl>
+      <p class="hint runtime-detail" id="runtime-message" hidden></p>
+    </section>
+
+    <section class="panel" aria-labelledby="settings-title">
+      <div class="section-heading">
+        <h2 id="settings-title">定时配置</h2>
+      </div>
+      <noscript><p class="notice">请启用 JavaScript 后打开插件配置页。</p></noscript>
+      <form id="settings" method="post" autocomplete="off">
+        <fieldset id="config-fields" disabled>
+          <legend class="visually-hidden">检测服务配置</legend>
+          <label class="toggle">
+            <input type="checkbox" id="enabled" name="enabled">
+            <span><strong>启用定时检测</strong><small>检测请求计入下方密钥所属的 Sub2API 账户用量。</small></span>
+          </label>
+
+          <div class="fields">
+            <div class="field">
+              <label for="gateway-url">Sub2API 网关地址</label>
+              <input type="url" id="gateway-url" name="gateway_url" value="http://127.0.0.1:8080" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label for="api-key">Sub2API API 密钥</label>
+              <input type="password" id="api-key" name="api_key" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="key-hint">
+              <p class="hint" id="key-hint">请使用有权限访问下方模型的专用密钥。</p>
+            </div>
+            <div class="field full-width">
+              <label for="models">检测模型</label>
+              <textarea id="models" name="models" rows="3" placeholder="gpt-5.4&#10;gpt-5.5" spellcheck="false" aria-describedby="models-hint"></textarea>
+              <p class="hint" id="models-hint">每行填写一个模型，也可以用逗号分隔。未校准的模型只显示可用性，指纹结果留空。</p>
+            </div>
+            <div class="field">
+              <label for="interval">检测间隔</label>
+              <input type="text" id="interval" name="interval" value="30m" aria-describedby="interval-hint" spellcheck="false" required>
+              <p class="hint" id="interval-hint">每轮结束后等待的时间，例如 30m 或 2h。</p>
+            </div>
+            <div class="field">
+              <label for="history-window">历史保留时长</label>
+              <input type="text" id="history-window" name="history_window" value="168h" aria-describedby="window-hint" spellcheck="false" required>
+              <p class="hint" id="window-hint">报告显示这段时间内完成的记录，例如 168h 为 7 天。</p>
+            </div>
+            <div class="field">
+              <label for="listen">报告服务监听地址</label>
+              <input type="text" id="listen" name="listen" value="127.0.0.1:8099" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label for="history-file">历史文件</label>
+              <input type="text" id="history-file" name="history_file" aria-describedby="history-hint" spellcheck="false">
+              <p class="hint" id="history-hint">填写可写的文件路径，留空时使用插件默认位置。</p>
+            </div>
+          </div>
+        </fieldset>
+        <div class="form-actions">
+          <button type="submit" id="save" disabled>保存配置</button>
+          <button type="button" class="secondary" id="reload" hidden>重新加载</button>
+          <p id="config-status" role="status" aria-live="polite">正在加载配置…</p>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel report" aria-labelledby="report-title">
+      <h2 id="report-title">用户报告入口</h2>
+      <ol>
+        <li>将站点的 <code>/iqtest/</code> 反代至上面的监听地址。</li>
+        <li>在 Sub2API 的「系统设置 → 通用设置 → 自定义菜单页面」添加同域完整地址，例如 <code>https://你的站点/iqtest/</code>，可见角色选「普通用户」。</li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>
