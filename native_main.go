@@ -20,7 +20,7 @@ import (
 
 const (
 	nativeID         = "local.muou000.sub2api-iqtest"
-	nativeVersion    = "0.4.1"
+	nativeVersion    = "0.4.2"
 	nativeCapability = "openai.oauth.outbound_transport.v1"
 	defaultModel     = "gpt-6-sol"
 )
@@ -276,6 +276,7 @@ func (p *nativePlugin) startNativeReport(plan nativePlan) (*nativeReport, error)
 		return nil, errors.New("无法初始化历史文件。请检查文件路径、格式和 Sub2API 进程的写入权限。")
 	}
 	runner := newScheduler(cfg, nil, store, now)
+	runner.probeLogPath = cfg.dataFile + ".log"
 	runner.probeGrouped = func(ctx context.Context) ([]groupRun, error) {
 		return p.probeGroups(ctx, plan.groupIDs, cfg.models)
 	}

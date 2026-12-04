@@ -14,6 +14,7 @@ type scheduler struct {
 	history      *historyStore
 	probeGrouped func(context.Context) ([]groupRun, error)
 	listGroups   func() ([]groupSummary, string)
+	probeLogPath string
 	mu           sync.RWMutex
 	running      bool
 	next         time.Time
@@ -88,6 +89,11 @@ func (s *scheduler) loop(ctx context.Context) {
 		completed := time.Now().UTC()
 		record.CompletedAt = completed
 		if ctx.Err() == nil {
+			if s.probeLogPath != "" {
+				if err := writeProbeLog(s.probeLogPath, record); err != nil {
+					log.Printf("保存降智检测诊断失败: %v", err)
+				}
+			}
 			if err := s.history.add(record, completed.Add(-s.cfg.window)); err != nil {
 				log.Printf("保存降智检测历史失败: %v", err)
 			}

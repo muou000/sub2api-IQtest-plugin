@@ -6,7 +6,7 @@
 
 ## 安装原生插件
 
-v0.4.1 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。升级时，在「插件管理」停用旧插件，再上传同 ID 的新包并启用。保持原来的历史文件路径可继续查看旧记录。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.1/sub2api-iqtest-0.4.1.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.1/sub2api-iqtest-0.4.1.trusted-publisher.yaml)
+v0.4.2 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。升级时，在「插件管理」停用旧插件，再上传同 ID 的新包并启用。保持原来的历史文件路径可继续查看旧记录。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.2/sub2api-iqtest-0.4.2.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.2/sub2api-iqtest-0.4.2.trusted-publisher.yaml)
 
 1. 将随包提供的 `trusted-publisher.yaml` 中的发布者公钥合并到 Sub2API 主配置的 `plugins.trusted_publishers` 下，保留现有发布者条目。重启 Sub2API 以加载配置。
 2. 在「插件管理」上传 `.s2plugin`，核对签名状态，再启用插件。Sub2API v0.2.27 只允许同时启用一个 OpenAI OAuth 出站插件，灰度比例最低为 1%。命中灰度的请求会由本插件转发。首次部署可用 1% 检查 OAuth 链路。 [原生插件能力](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/pkg/pluginapi/README.md)
@@ -14,6 +14,10 @@ v0.4.1 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。升级�
 4. 将同域 `/iqtest/` 反代到插件报告端口，并把该同域完整 HTTPS 地址设置为普通用户的自定义菜单 URL。已有同域菜单时可继续使用。Sub2API 在容器内运行时，反代需要能连接容器内的报告服务。 [Nginx 示例](deploy/nginx-iqtest.conf)
 
 宿主会提供账号所属的分组 ID，页面使用「分组 #ID」展示。Sub2API v0.2.27 的插件接口不提供分组名称、模型映射和分组网关路由。检测直接抽样组内可调度的 OpenAI OAuth 账号，调用会消耗该账号的上游额度。报告只展示分组和检测结果。浏览器可直接请求报告地址，菜单可见角色控制侧栏入口。 [宿主账号目录实现](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/internal/service/openai_plugin_account_directory.go)
+
+## 探测日志
+
+原生分组探测使用账号的 OAuth 出站连接，Sub2API v0.2.27 的插件宿主会丢弃插件进程的标准输出与错误输出。v0.4.2 在历史文件旁写入 `.log` 诊断文件。使用默认历史路径时，诊断文件位于 `data/iqtest-history.json.log`，相对于 Sub2API 进程的工作目录。每轮记录分组、模型、响应格式、HTTP 状态和失败代码。文件达到约 2 MiB 时轮转并保留一个备份。 [Sub2API 插件进程配置](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/internal/service/plugin_runtime.go)
 
 ## v0.2.0 独立服务安装
 
@@ -64,7 +68,7 @@ v0.4.1 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。升级�
 
 ## 从旧版本升级
 
-1. 停止旧独立服务或在插件管理中停用旧插件。上传并启用 v0.4.1，在插件配置页指定旧历史文件路径时可保留记录。保存时会移除旧配置中的密钥和网关地址。
+1. 停止旧独立服务或在插件管理中停用旧插件。上传并启用 v0.4.2，在插件配置页指定旧历史文件路径时可保留记录。保存时会移除旧配置中的密钥和网关地址。
 2. 确认 Nginx 的 `/iqtest/` 规则转发到新插件的报告端口，并清理菜单访问附带的登录参数。 [Nginx 示例](deploy/nginx-iqtest.conf)
 3. 原菜单可继续使用同源 `/iqtest/` URL。仍在使用 `md:iqtest` 的站点可将其改成完整同源 HTTPS 地址。报告把旧记录标记为旧版历史，新记录按分组显示。
 

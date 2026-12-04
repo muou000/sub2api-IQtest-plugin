@@ -258,6 +258,10 @@ func TestResponseFormats(t *testing.T) {
 	}{
 		{"JSON completed", "application/json", `{"status":"completed","output":[{"content":[{"type":"output_text","text":"1, 2, 3"}]}]}`, "1, 2, 3", false},
 		{"SSE completed", "text/event-stream", delta + "event: response.completed\r\ndata: {\r\ndata: \"response\": {\"status\":\"completed\"}}\r\n\r\n", "1, 2, 3", false},
+		{"SSE without Content-Type", "", ": keepalive\n\n" + delta + `data: {"type":"response.completed"}`, "1, 2, 3", false},
+		{"SSE concatenated JSON", "text/event-stream", "data: {\"type\":\"ignored\",\"delta\":{},\"response\":42}{\"type\":\"response.output_text.delta\",\"delta\":\"1, 2, 3\"}{\"type\":\"response.completed\"}\n\n", "1, 2, 3", false},
+		{"SSE without blank separators", "application/octet-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1, 2, 3\"}\ndata: {\"type\":\"response.completed\"}\ndata: [DONE]\n", "1, 2, 3", false},
+		{"SSE malformed frame", "text/event-stream", `data: {"type":"response.completed"}{`, "", true},
 		{"SSE truncation", "text/event-stream", delta + "data: {\"type\":\"response.output_text.done\"}\n\n", "", true},
 		{"SSE failed", "text/event-stream", delta + "data: {\"type\":\"response.failed\"}\n\ndata: [DONE]\n\n", "", true},
 	} {
@@ -267,11 +271,26 @@ func TestResponseFormats(t *testing.T) {
 			fmt.Fprint(w, test.body)
 			resp := w.Result()
 			defer resp.Body.Close()
-			got, err := responseText(resp)
+			got, _, err := readResponses(resp)
 			if (err != nil) != test.unusable || got != test.text {
 				t.Errorf("text = %q, err = %v", got, err)
 			}
 		})
+	}
+}
+
+func TestProbeLogKeepsAllowlistedFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iqtest-history.json.log")
+	record := runRecord{Groups: []groupRun{{GroupID: 4, Results: []checkResult{{
+		Model: "gpt-6.2-sol", Status: "error", ElapsedMS: 43, Error: "raw-secret", Note: "raw-secret",
+		diagnostic: probeDiagnostic{Code: "invalid_sse", HTTPStatus: 200, Format: "sse"},
+	}}}}}
+	if err := writeProbeLog(path, record); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(content), `"http_status":200`) || !strings.Contains(string(content), `"code":"invalid_sse"`) || strings.Contains(string(content), "raw-secret") {
+		t.Fatal("probe log did not preserve safe metadata")
 	}
 }
 

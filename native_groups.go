@@ -392,7 +392,9 @@ func probeNativeGroupModel(ctx context.Context, client *http.Client, headers htt
 	req.Header = headers.Clone()
 	resp, err := client.Do(req)
 	if err != nil {
+		result.diagnostic.Code = "upstream_connect"
 		if errors.Is(err, context.DeadlineExceeded) {
+			result.diagnostic.Code = "upstream_timeout"
 			result.Error = "OpenAI OAuth 上游响应超时"
 		} else {
 			result.Error = "OpenAI OAuth 上游连接失败"
@@ -400,13 +402,11 @@ func probeNativeGroupModel(ctx context.Context, client *http.Client, headers htt
 		return result
 	}
 	defer resp.Body.Close()
+	result.diagnostic.HTTPStatus = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
+		result.diagnostic.Code = "upstream_http_status"
 		result.Error = fmt.Sprintf("OpenAI OAuth 上游返回 HTTP %d", resp.StatusCode)
 		return result
 	}
-	result = resultForResponse(ctx, result, resp)
-	if result.Status == "error" {
-		result.Error = "读取 OpenAI OAuth 上游响应失败"
-	}
-	return result
+	return resultForResponse(ctx, result, resp)
 }

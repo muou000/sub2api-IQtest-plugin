@@ -11,7 +11,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 SOURCE_MODULE = "github.com/Wei-Shaw/sub2api"
 
 
