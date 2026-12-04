@@ -1,5 +1,3 @@
-//go:build !js
-
 package main
 
 import (
@@ -7,12 +5,10 @@ import (
 	"embed"
 	"errors"
 	"log"
+	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -20,70 +16,58 @@ import (
 //go:embed web/index.html web/app.js web/style.css
 var webFiles embed.FS
 
-const gatewayTimeout = 120 * time.Second
-
 func main() {
-	endpoint, err := responsesEndpoint(os.Getenv("IQTEST_SUB2API_URL"))
+	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}
-	models, err := configuredModels(os.Getenv("IQTEST_MODELS"))
+	listener, err := net.Listen("tcp", cfg.address)
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer listener.Close()
 
-	address := os.Getenv("IQTEST_LISTEN")
-	if address == "" {
-		address = "127.0.0.1:8099"
+	now := time.Now()
+	history, err := openHistory(cfg.dataFile, now.Add(-cfg.window))
+	if err != nil {
+		log.Fatal(err)
 	}
-	app := newApplication(models, newGateway(endpoint, gatewayTimeout))
-	if proxy := strings.TrimSpace(os.Getenv("IQTEST_TRUSTED_PROXY")); proxy != "" {
-		addr, err := netip.ParseAddr(proxy)
-		if err != nil || addr.Zone() != "" {
-			log.Fatal("IQTEST_TRUSTED_PROXY 必须是直接连接检测服务的反向代理 IP")
-		}
-		app.trustedProxy = addr.Unmap()
-	}
+	runner := newScheduler(cfg, newGateway(cfg.endpoint, gatewayTimeout), history, now)
 	server := &http.Server{
-		Addr:              address,
-		Handler:           app,
+		Handler:           &application{runner: runner},
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      gatewayTimeout + 15*time.Second,
+		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	errorsCh := make(chan error, 1)
+	finished := make(chan struct{})
 	go func() {
-		log.Printf("降智检测服务监听 %s/iqtest/", address)
-		errorsCh <- server.ListenAndServe()
+		defer close(finished)
+		runner.loop(ctx)
 	}()
-	select {
-	case err := <-errorsCh:
-		if !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	case <-ctx.Done():
-		stop()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if server.Shutdown(shutdown) != nil {
-			_ = server.Close()
-		}
-	}
-}
+	serverErrors := make(chan error, 1)
+	go func() { serverErrors <- server.Serve(listener) }()
+	log.Printf("降智检测记录页监听 %s%s，每轮间隔 %s", listener.Addr(), pagePath, cfg.interval)
 
-func responsesEndpoint(base string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(base))
-	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("请设置 IQTEST_SUB2API_URL 为 Sub2API 基础地址，例如 http://127.0.0.1:8080")
+	select {
+	case err = <-serverErrors:
+	case <-ctx.Done():
 	}
-	// Accept both the site base and the OpenAI client's conventional /v1 base.
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.Path = strings.TrimSuffix(u.Path, "/v1") + "/v1/responses"
-	u.RawPath = ""
-	return u.String(), nil
+	stop()
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if server.Shutdown(shutdown) != nil {
+		_ = server.Close()
+	}
+	select {
+	case <-finished:
+	case <-shutdown.Done():
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
 }

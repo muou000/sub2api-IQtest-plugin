@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	maxModels       = 4
-	maxResponseSize = 2 << 20
-	minConfidence   = 0.80
+	maxParallelModels = 4
+	maxResponseSize   = 2 << 20
+	minConfidence     = 0.80
 )
 
 var errIncomplete = errors.New("response not completed")
@@ -63,7 +63,7 @@ func newPayload(model string) (json.RawMessage, int, error) {
 	return payload, challenge.ExpectedCount, err
 }
 
-func (g *gateway) check(ctx context.Context, key, model, clientIP string) (result checkResult) {
+func (g *gateway) check(ctx context.Context, key, model string) (result checkResult) {
 	start := time.Now()
 	result = checkResult{Model: model, Status: "error"}
 	defer func() { result.ElapsedMS = time.Since(start).Milliseconds() }()
@@ -80,8 +80,6 @@ func (g *gateway) check(ctx context.Context, key, model, clientIP string) (resul
 		return result
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("X-Forwarded-For", clientIP)
-	req.Header.Set("X-Real-IP", clientIP)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
 	resp, err := g.client.Do(req)
@@ -103,7 +101,7 @@ func resultForResponse(ctx context.Context, result checkResult, resp *http.Respo
 	if err != nil {
 		if errors.Is(err, errIncomplete) {
 			result.Status = "inconclusive"
-			result.Error = "未收到完整的模型回复，请重试。"
+			result.Error = "未收到完整的模型回复。"
 		} else {
 			result.Error = gatewayError(ctx, err)
 		}

@@ -1,67 +1,76 @@
 # Sub2API 模型降智检测
 
-独立运行的 Sub2API 用户侧扩展。用户在侧栏打开「模型降智检测」，填写自己的 Sub2API API 密钥并选择模型。服务为每个模型生成一条随机数字挑战，走 Sub2API 的 `/v1/responses`，并展示请求模型、最接近的指纹、匹配分数、样本数量和耗时。每轮最多并行检测 4 个模型，按所用密钥正常计入 Sub2API 用量。
+为 Sub2API v0.2.27 提供后台定时检测和只读报告。检测服务使用管理员配置的专用 API 密钥，通过 Sub2API 的 `/v1/responses` 调用模型，模型用量计入专用密钥对应的账户。普通用户从侧栏查看最近一轮及保留期内的历史结果。
 
-这里用 [参考项目](https://github.com/1812095643/sub2api-excel2api-plugin) 的 ModelTrace 来检查返回样本与模型指纹的一致性。样本低于判定要求、响应未完成或匹配分数低于 80% 时显示「未能判定」。匹配分数只表示在当前指纹库候选中的相对匹配程度。线路调度、模型别名和采样波动都可能影响结果。出现不匹配时可间隔一段时间后再测几次。
+报告展示请求模型、最接近的指纹、匹配分数、样本数量和耗时。ModelTrace 使用随机数字挑战估计模型指纹。样本不足、回复未完成或匹配分数低于 80% 时，结果显示「未能判定」。匹配分数反映当前指纹库中候选模型的相对匹配程度，可能受网关路由、模型别名和输出波动影响。[参考项目](https://github.com/1812095643/sub2api-excel2api-plugin) · [ModelTrace 来源和授权](internal/modeltrace/PROVENANCE.md)
 
-## 静态版安装
+## 安装
 
-Sub2API v0.2.27 站点可把单个 HTML 页面放到同源静态目录，再把 `md:iqtest` 添加到普通用户菜单。浏览器直接请求站点的 `/v1/responses`，并在本地完成指纹计算。[下载静态安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/latest/download/sub2api-iqtest-static.zip) · [两步安装](deploy/static/README.md)
+[下载当前 Linux 安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/latest/download/sub2api-iqtest-v0.2.0-linux.tar.gz)
 
-使用 Python 3 和 Go 1.22 或更新版本构建静态包。
-
-```sh
-python tools/package_static.py
-```
-
-## 独立服务版安装到 Sub2API 用户侧栏
-
-以 Sub2API v0.2.7 为接入基准。官方 `.s2plugin` 配置页位于管理员区，因此本项目通过独立进程和用户侧自定义菜单接入。页面模板走 Sub2API 的 Markdown 模式，避免 URL 型菜单把登录会话令牌放到 iframe URL 中。浏览器只在用户提交检测时通过 `Authorization` 发送用户填写的 API 密钥。<br>
-[官方用户路由](https://github.com/wei-shaw/sub2api/blob/v0.2.7/frontend/src/router/index.ts) · [自定义页面实现](https://github.com/wei-shaw/sub2api/blob/v0.2.7/frontend/src/views/user/CustomPageView.vue) · [URL 型菜单行为](https://github.com/wei-shaw/sub2api/blob/v0.2.7/frontend/src/utils/embedded-url.ts)
-
-1. 下载与服务器架构匹配的发行包并解压。在部署机器上启动独立服务，把 `IQTEST_SUB2API_URL` 设为该服务可访问的 Sub2API 网关地址。同机 Nginx 反代时可使用下面的启动命令。
+1. 解开 Linux 发行包，进入解压后的目录。通过 `uname -m` 确认架构，`x86_64` 使用 `linux-amd64`，`aarch64` 使用 `linux-arm64`。在部署目录创建权限为 `600` 的 `iqtest.env`，填入站点网关地址、专用 API 密钥和模型列表。网关地址应指向可信的 Sub2API 实例，同机部署可以使用 `http://127.0.0.1:8080`。将历史文件路径指向服务账号可写的持久化目录。[环境变量示例](deploy/iqtest.env.example)
 
    ```sh
-   IQTEST_SUB2API_URL=http://127.0.0.1:8080 \
-   IQTEST_TRUSTED_PROXY=127.0.0.1 \
-   ./sub2api-iqtest
+   tar -xzf sub2api-iqtest-v0.2.0-linux.tar.gz
+   cd sub2api-iqtest-v0.2.0-linux
+   cp -n deploy/iqtest.env.example iqtest.env
+   chmod 600 iqtest.env
    ```
 
-2. 将反代示例合并到 Sub2API 已有的 HTTPS `server` 块。反代必须保留 `/iqtest/` 前缀，并允许该页面从 Sub2API 同源内嵌。如果 Nginx 在容器内运行，请使用其可访问的检测服务地址，并设置对应的可信代理 IP。[Nginx 示例](deploy/nginx-iqtest.conf)
-3. 将页面模板复制到 Sub2API 数据目录的 `pages` 子目录，文件名为 `iqtest.md`。官方 Docker Compose 部署中的容器路径为 `/app/data/pages/iqtest.md`，应放在持久卷内。其他部署使用实际的 `pricing.data_dir` 目录。[Markdown 页面模板](deploy/iqtest.md) · [官方页面处理器](https://github.com/wei-shaw/sub2api/blob/v0.2.7/backend/internal/handler/page_handler.go)
-4. 在 Sub2API 后台进入 **系统设置 → 通用设置 → 自定义菜单页面**，新增名字为 **模型降智检测** 的项目，将 **可见角色** 设为 **普通用户**，**页面 URL** 填 `md:iqtest`，然后保存。普通用户登录后即可从侧栏打开。
+   修改私有配置后加载环境变量，启动对应架构的程序。正式部署可交给现有的进程管理器，使用同一份环境配置和持久化目录。
 
-也可以先用浏览器打开站点的 `/iqtest/` 检查反代和页面加载。直达页面可以加载静态界面，每次检测仍需有效的 Sub2API API 密钥。
+   ```sh
+   set -a
+   . ./iqtest.env
+   set +a
+   ./linux-amd64/sub2api-iqtest
+   ```
 
-## 服务配置
+2. 将 Nginx 配置加入 Sub2API 现有的 HTTPS `server` 块，测试配置后重载。把 `/iqtest/` 完整转发到检测服务，允许该路径被 Sub2API 同源 iframe 嵌入。根据部署调整上游地址，保证 Nginx 能访问服务监听端口。先直接打开站点的 `/iqtest/` 确认报告可读。[Nginx 示例](deploy/nginx-iqtest.conf)
+3. 在 Sub2API 后台打开 **系统设置 → 通用设置 → 自定义菜单页面**，添加 **模型降智检测**，可见角色选择 **普通用户**。页面 URL 填站点的同源完整 HTTPS 地址 `https://your-site/iqtest/`，保留末尾斜杠。可选隐藏「新窗口打开」按钮。Sub2API 直接使用官方 URL iframe 模式，页面独立于 Markdown 目录，接入只需配置菜单和反代。[Sub2API v0.2.27 自定义页面](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/frontend/src/views/user/CustomPageView.vue)
+
+## 配置与历史
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `IQTEST_SUB2API_URL` | 必填。可信的 Sub2API 网关基础地址，例如 `http://127.0.0.1:8080`。也可填以 `/v1` 结尾的基础地址。 |
-| `IQTEST_LISTEN` | 监听地址，默认 `127.0.0.1:8099`。 |
-| `IQTEST_MODELS` | 可选。以逗号分隔的用户页面模型列表，建议只填本实例开放的模型。默认显示全部 8 个受支持的请求模型。 |
-| `IQTEST_TRUSTED_PROXY` | 直接连接独立检测服务的反代 IP。配置后，检测服务仅接受该代理提供的 `X-IQTest-Client-IP`。留空时使用 TCP 对端地址。 |
+| `IQTEST_SUB2API_URL` | 必填。可信的 Sub2API 网关基础地址，可带 `/v1` 后缀。 |
+| `IQTEST_API_KEY` | 必填。仅配置在检测服务端的专用 Sub2API API 密钥，应具备所选模型的调用权限。 |
+| `IQTEST_MODELS` | 必填。以逗号分隔的模型 ID 列表。 |
+| `IQTEST_INTERVAL` | 检测间隔，默认 `30m`。使用至少 `1s` 的 Go 时长，例如 `30m` 或 `2h`。 |
+| `IQTEST_HISTORY_WINDOW` | 历史保留时长，默认 `168h`。使用至少 `1s` 的 Go 时长。 |
+| `IQTEST_DATA_FILE` | 历史文件路径，默认 `./iqtest-history.json`，相对于服务的工作目录。 |
+| `IQTEST_LISTEN` | HTTP 监听地址，默认 `127.0.0.1:8099`。 |
 
-支持请求的模型 ID 为 `gpt-5.4`、`gpt-5.5`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-6-astra`、`gpt-6-sol` 和 `gpt-6-luna`。用户密钥需要具有所选模型的访问权限。每把密钥同一时间可跑一轮，检测请求最长约 120 秒。服务仅将密钥用于当前请求，不持久化密钥或检测记录。
+支持的模型为 `gpt-5.4`、`gpt-5.5`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-6-astra`、`gpt-6-sol` 和 `gpt-6-luna`。选择站点实际提供并允许专用密钥调用的模型。
 
-使用 API 密钥 IP 白名单或黑名单的部署，需要确认传给 Sub2API 的是真实客户端地址。外层反代要覆盖 `X-IQTest-Client-IP`，检测服务要配置这台反代的直接连接 IP，Sub2API 的可信代理配置也要识别直接连接它的检测服务地址。生产开放前，用同一受限密钥分别从允许和不允许的地址验证规则。[Sub2API 可信代理示例](https://github.com/wei-shaw/sub2api/blob/v0.2.7/deploy/config.example.yaml)
+没有已保存的调度历史时，服务启动后立即进行首轮检测。重启时根据磁盘记录的上一轮完成时间恢复调度，已到期则立即运行。每轮完成后等待一个检测间隔再开始下一轮。报告只展示保留期内的结果，超期记录会清理。将历史文件放在可写的持久卷或固定目录中，升级时保留该目录。同一个历史文件只由一个检测服务实例使用，以免重复检测和覆盖历史。
 
-## 从源码运行
+## 同源部署与密钥
 
-需要 Go 1.22 或更新版本。
+- 私有环境文件存放在服务器上，避免将它提交到 Git。限制文件权限并保护运行服务的账号。Sub2API 根据调度器访问网关时的来源地址执行密钥 IP 限制，例如同机直连时可能识别为 `127.0.0.1`。配置密钥时以网关实际识别的来源为准。[Sub2API v0.2.27 网络配置示例](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/deploy/config.example.yaml)
+- Sub2API URL 菜单会在 iframe URL 中附带登录参数。示例关闭该路径的访问日志，遇到带 `token` 的请求先重定向到干净的 `/iqtest/`，并在反代时剥离 Cookie 和 Authorization。若部署还经过 CDN 或其他网关，也应确认它们不记录这些查询参数。[Nginx 示例](deploy/nginx-iqtest.conf) · [Sub2API v0.2.27 URL 生成](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/frontend/src/utils/embedded-url.ts)
+- `/iqtest/` 可以直接访问，菜单的可见角色只控制侧栏入口。报告包含模型和检测结果，专用 API 密钥仅用于服务端网关请求。
+
+## 从旧版本升级
+
+1. 准备专用 API 密钥、模型列表和持久化路径。停止旧检测服务，启动新版本。
+2. 更新 Nginx 的 `/iqtest/` 规则，启用登录参数重定向并清除转发凭据。[Nginx 示例](deploy/nginx-iqtest.conf)
+3. 编辑原来的 `md:iqtest` 菜单项，将 URL 改为 `https://your-site/iqtest/`，保留普通用户可见。确认新页面打开后可清理原先部署的 Markdown 模板和静态 HTML 页面。
+
+## 从源码构建
+
+使用 Go 1.22 或更新版本运行测试和编译。打包脚本使用 Python 3 标准库，将两个 Linux 架构的二进制、部署配置和授权文件写入同一个压缩包。
 
 ```sh
 go test ./...
 go vet ./...
-go build -trimpath -o sub2api-iqtest .
-IQTEST_SUB2API_URL=http://127.0.0.1:8080 ./sub2api-iqtest
+python tools/package_linux.py
 ```
 
-Windows 可在 PowerShell 中运行。
+在 Windows 上可以显式指定 Go 可执行文件和输出路径。
 
 ```powershell
-$env:IQTEST_SUB2API_URL = 'http://127.0.0.1:8080'
-go run .
+python tools/package_linux.py --go 'D:\Go\bin\go.exe' --output dist/sub2api-iqtest-v0.2.0-linux.tar.gz
 ```
 
-[ModelTrace 来源和授权](internal/modeltrace/PROVENANCE.md) · [MIT 许可证](internal/modeltrace/modeltrace_LICENSE)
+[ModelTrace MIT 许可证](internal/modeltrace/modeltrace_LICENSE)

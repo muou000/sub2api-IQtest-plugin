@@ -1,42 +1,43 @@
 "use strict";
 
-const form = document.querySelector("#check-form");
-const keyInput = document.querySelector("#api-key");
-const modelFieldset = document.querySelector("#model-fieldset");
-const modelOptions = document.querySelector("#model-options");
-const modelHelp = document.querySelector("#model-help");
-const configStatus = document.querySelector("#config-status");
-const selectionCount = document.querySelector("#selection-count");
-const retryConfig = document.querySelector("#retry-config");
-const runButton = document.querySelector("#run-check");
-const runLabel = document.querySelector("#run-label");
-const formError = document.querySelector("#form-error");
-const outputStatus = document.querySelector("#output-status");
-const resultsArea = document.querySelector("#results-area");
-const emptyArt = document.querySelector("#empty-art");
-const resultList = document.querySelector("#result-list");
+const scheduleStatus = document.querySelector("#schedule-status");
+const schedule = document.querySelector("#schedule");
+const interval = document.querySelector("#interval");
+const historyWindow = document.querySelector("#window");
+const nextRun = document.querySelector("#next-run");
+const models = document.querySelector("#models");
+const modelList = document.querySelector("#model-list");
+const historyTitle = document.querySelector("#history-title");
+const updated = document.querySelector("#updated");
+const errorNotice = document.querySelector("#load-error");
+const errorMessage = document.querySelector("#error-message");
+const retry = document.querySelector("#retry");
+const historyContent = document.querySelector("#history-content");
+const historyState = document.querySelector("#history-state");
+const batches = document.querySelector("#batches");
+const pagination = document.querySelector("#pagination");
+const previous = document.querySelector("#previous");
+const next = document.querySelector("#next");
+const pageLabel = document.querySelector("#page-label");
 
-const requestOptions = {
-  credentials: "omit",
-  mode: "same-origin",
-  redirect: "error",
-  cache: "no-store",
-};
-const statusLabels = new Map([
+const statuses = new Map([
   ["match", "指纹匹配"],
   ["mismatch", "指纹不匹配"],
   ["inconclusive", "未能判定"],
   ["error", "检测出错"],
 ]);
-const percentFormat = new Intl.NumberFormat("zh-CN", {
-  style: "percent",
-  maximumFractionDigits: 1,
+const dateTime = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
+const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
+const timeZone = dateTime.resolvedOptions().timeZone;
+if (timeZone) document.querySelector("#timezone").textContent = `显示时区 ${timeZone}`;
 
-let maxModels = 0;
-let checkboxes = [];
-let loadingConfig = false;
-let runningCheck = false;
+let snapshot = null;
+let request = null;
+let retryPage = 1;
+let refreshTimer;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -45,208 +46,210 @@ function element(tag, className, text) {
   return node;
 }
 
-async function readJSON(response) {
-  return response.json().catch(() => null);
+function readTime(value) {
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return element("span", "", "—");
+  const time = element("time", "", dateTime.format(ms));
+  time.dateTime = new Date(ms).toISOString();
+  return time;
 }
 
-function serverError(value, key = "") {
-  if (typeof value !== "string") return "";
-  // Keep a key out of rendered text even if a server error echoes the request.
-  return (key ? value.replaceAll(key, "[已隐藏]") : value).trim();
-}
-
-function updateSelection() {
-  const count = checkboxes.filter((checkbox) => checkbox.checked).length;
-  selectionCount.textContent = `已选 ${count} / ${maxModels}`;
-  for (const checkbox of checkboxes) {
-    checkbox.disabled = count >= maxModels && !checkbox.checked;
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+  let remaining = Math.round(seconds);
+  const parts = [];
+  for (const [size, unit] of [[86_400, "天"], [3600, "小时"], [60, "分钟"], [1, "秒"]]) {
+    const count = Math.floor(remaining / size);
+    if (count > 0) parts.push(`${count} ${unit}`);
+    remaining %= size;
   }
+  return parts.join(" ") || "不足 1 秒";
 }
 
-async function loadConfig() {
-  if (loadingConfig) return;
-  loadingConfig = true;
-  const focusRetry = document.activeElement === retryConfig;
-  retryConfig.setAttribute("aria-disabled", "true");
-  configStatus.textContent = "正在加载模型列表…";
-
-  try {
-    const response = globalThis.iqtestStatic
-      ? await globalThis.iqtestStatic.config()
-      : await fetch("./api/config", requestOptions);
-    const data = await readJSON(response);
-    if (!response.ok) {
-      configStatus.textContent = serverError(data?.error) || "模型列表加载失败，请重试。";
-      retryConfig.hidden = false;
-      return;
-    }
-    if (!Array.isArray(data?.models) || data.models.length === 0 ||
-        !data.models.every((model) => typeof model === "string" && model.trim()) ||
-        !Number.isInteger(data.max_models_per_run) || data.max_models_per_run < 1) {
-      configStatus.textContent = "未能读取可用的模型列表，请重新加载。";
-      retryConfig.hidden = false;
-      return;
-    }
-
-    const models = [...new Set(data.models)];
-    maxModels = Math.min(data.max_models_per_run, models.length);
-    const options = document.createDocumentFragment();
-    checkboxes = models.map((model) => {
-      const label = element("label", "model-option");
-      const checkbox = element("input");
-      checkbox.type = "checkbox";
-      checkbox.value = model;
-      label.append(checkbox, element("span", "", model));
-      options.append(label);
-      return checkbox;
-    });
-    modelOptions.replaceChildren(options);
-    modelHelp.textContent = `每轮可检测 1 至 ${maxModels} 个模型。`;
-    updateSelection();
-    selectionCount.hidden = false;
-    modelFieldset.disabled = false;
-    runButton.disabled = false;
-    configStatus.textContent = "";
-    if (focusRetry && document.activeElement === retryConfig) checkboxes[0].focus();
-    retryConfig.hidden = true;
-  } catch {
-    configStatus.textContent = "无法加载模型列表，请检查网络后重试。";
-    retryConfig.hidden = false;
-  } finally {
-    retryConfig.removeAttribute("aria-disabled");
-    loadingConfig = false;
-  }
+function isCount(number) {
+  return Number.isSafeInteger(number) && number >= 0;
 }
 
-function showFormError(message) {
-  formError.hidden = !message;
-  formError.textContent = message;
-}
-
-function addMetric(metrics, label, value) {
+function addMetric(metrics, title, value) {
   const item = element("div");
-  item.append(element("dt", "", label), element("dd", "", value));
+  item.append(element("dt", "", title), element("dd", "", value));
   metrics.append(item);
 }
 
-function isCount(value) {
-  return Number.isInteger(value) && value >= 0;
-}
-
-function renderResult(result, key) {
-  const card = element("li", "result");
+function renderResult(result) {
+  const item = element("li", "result");
   const heading = element("div", "result-heading");
+  const status = statuses.has(result.status) ? result.status : "inconclusive";
   heading.append(
-    element("h3", "", result.model),
-    element("span", `result-status status-${result.status}`, statusLabels.get(result.status)),
+    element("h4", "", result.model),
+    element("span", `result-status status-${status}`, statuses.get(status)),
   );
-  card.append(heading);
+  item.append(heading);
 
   const metrics = element("dl", "result-metrics");
-  const predicted = serverError(result.predicted_model, key);
-  if (predicted) addMetric(metrics, "指纹最接近", predicted);
-  if (Number.isFinite(result.confidence) && result.confidence >= 0 && result.confidence <= 1) {
-    addMetric(metrics, "指纹匹配分数", percentFormat.format(result.confidence));
+  if (typeof result.predicted_model === "string" && result.predicted_model) {
+    addMetric(metrics, "指纹最接近", result.predicted_model);
   }
-  const parsed = isCount(result.parsed_count);
-  const expected = isCount(result.expected_count);
-  if (parsed && expected) {
+  if (Number.isFinite(result.confidence) && result.confidence >= 0 && result.confidence <= 1) {
+    addMetric(metrics, "指纹匹配分数", percent.format(result.confidence));
+  }
+  if (isCount(result.parsed_count) && isCount(result.expected_count)) {
     addMetric(metrics, "已解析 / 预期样本", `${result.parsed_count} / ${result.expected_count}`);
-  } else if (parsed) {
-    addMetric(metrics, "已解析样本", result.parsed_count);
-  } else if (expected) {
-    addMetric(metrics, "预期样本", result.expected_count);
+  } else if (isCount(result.parsed_count)) {
+    addMetric(metrics, "已解析样本", String(result.parsed_count));
+  } else if (isCount(result.expected_count)) {
+    addMetric(metrics, "预期样本", String(result.expected_count));
   }
   if (isCount(result.elapsed_ms)) addMetric(metrics, "耗时", `${result.elapsed_ms} ms`);
-  if (metrics.hasChildNodes()) card.append(metrics);
-
-  const detail = serverError(result.error, key);
-  if (detail) card.append(element("p", "result-note", detail));
-  if (result.status === "mismatch") {
-    card.append(element("p", "result-note", "建议稍后重复检测，结合多次采样结果判断。"));
+  if (metrics.children.length) item.append(metrics);
+  if (typeof result.error === "string" && result.error) {
+    item.append(element("p", "result-note", result.error));
   }
-  return card;
+  return item;
 }
 
-async function checkModels(event) {
-  event.preventDefault();
-  if (runningCheck || maxModels === 0) return;
-  showFormError("");
-
-  const key = keyInput.value.trim();
-  if (!/^[!-~]{1,512}$/.test(key) || key.includes(",")) {
-    showFormError("请输入有效格式的 API 密钥。");
-    keyInput.focus();
-    return;
+function renderBatch(record) {
+  const item = element("li", "batch");
+  const header = element("div", "batch-heading");
+  const title = element("h3");
+  title.append(element("span", "batch-label", "开始于"), readTime(record.started_at));
+  const completed = element("p", "batch-completed");
+  completed.append(element("span", "batch-label", "完成于"), readTime(record.completed_at));
+  header.append(title, completed);
+  item.append(header);
+  if (record.results.length) {
+    const list = element("ul", "results");
+    list.setAttribute("aria-label", "本轮模型结果");
+    list.append(...record.results.map(renderResult));
+    item.append(list);
+  } else {
+    item.append(element("p", "result-note", "本轮暂无模型结果。"));
   }
-  const models = checkboxes.filter((checkbox) => checkbox.checked).map((checkbox) => checkbox.value);
-  if (models.length < 1 || models.length > maxModels) {
-    showFormError(`请选择 1 至 ${maxModels} 个待检测模型。`);
-    checkboxes[0].focus();
-    return;
+  return item;
+}
+
+function pageCount(data) {
+  return Math.max(1, Math.ceil(data.total_runs / data.page_size));
+}
+
+function render(data) {
+  const label = data.running ? "检测进行中" : "等待下次检测";
+  if (scheduleStatus.textContent !== label) scheduleStatus.textContent = label;
+  scheduleStatus.classList.toggle("is-running", data.running);
+  scheduleStatus.hidden = false;
+  interval.textContent = formatDuration(data.interval_seconds);
+  historyWindow.textContent = formatDuration(data.history_window_seconds);
+  nextRun.replaceChildren(readTime(data.next_run_at));
+  schedule.hidden = false;
+  modelList.replaceChildren(...data.models.map((model) => element("li", "", model)));
+  models.hidden = data.models.length === 0;
+
+  if (JSON.stringify(snapshot?.records) !== JSON.stringify(data.records)) {
+    batches.replaceChildren(...data.records.map(renderBatch));
+  }
+  batches.hidden = data.records.length === 0;
+  historyState.hidden = data.records.length > 0;
+  if (!historyState.hidden) {
+    const message = data.running ? "检测进行中，完成后将在此显示。" : "保留时段内暂无检测记录。";
+    if (historyState.textContent !== message) historyState.textContent = message;
   }
 
-  runningCheck = true;
-  modelFieldset.disabled = true;
-  keyInput.readOnly = true;
-  runButton.setAttribute("aria-disabled", "true");
-  runLabel.textContent = "检测中…";
-  resultsArea.setAttribute("aria-busy", "true");
-  outputStatus.textContent = `正在检测 ${models.length} 个模型，请稍候…`;
-  resultList.hidden = true;
-  resultList.replaceChildren();
-  emptyArt.hidden = false;
+  const maxPage = pageCount(data);
+  const pageText = `第 ${data.page} / ${maxPage} 页，${data.total_runs} 轮检测`;
+  if (pageLabel.textContent !== pageText) pageLabel.textContent = pageText;
+  pagination.hidden = maxPage === 1;
+  updated.textContent = `更新于 ${clock.format(new Date())}`;
+  updated.hidden = false;
+}
+
+function validate(data) {
+  if (!Array.isArray(data?.models) || !data.models.every((model) => typeof model === "string") ||
+      typeof data.running !== "boolean" || !isCount(data.total_runs) ||
+      !Number.isSafeInteger(data.page) || data.page < 1 || !Number.isSafeInteger(data.page_size) || data.page_size < 1) {
+    throw new Error("Invalid history metadata");
+  }
+  if (data.records === null && data.total_runs === 0) data.records = [];
+  if (!Array.isArray(data.records) || !data.records.every((record) =>
+    Array.isArray(record?.results) && record.results.every((result) => typeof result?.model === "string"))) {
+    throw new Error("Invalid history records");
+  }
+  return data;
+}
+
+function updateControls() {
+  const navigating = Boolean(request && !request.quiet);
+  previous.setAttribute("aria-disabled", String(navigating || !snapshot || snapshot.page <= 1));
+  next.setAttribute("aria-disabled", String(navigating || !snapshot || snapshot.page >= pageCount(snapshot)));
+  retry.setAttribute("aria-disabled", String(navigating));
+  historyContent.setAttribute("aria-busy", String(navigating));
+}
+
+function queueRefresh() {
+  clearTimeout(refreshTimer);
+  if (!document.hidden && !request && (!snapshot || snapshot.page === 1)) {
+    refreshTimer = setTimeout(() => loadPage(1, true), snapshot?.running ? 5_000 : 30_000);
+  }
+}
+
+async function loadPage(page, quiet = false) {
+  clearTimeout(refreshTimer);
+  request?.controller.abort();
+  const controller = new AbortController();
+  const pending = { controller, quiet };
+  request = pending;
+  updateControls();
+  const deadline = setTimeout(() => controller.abort(), 12_000);
+  const resumeFocus = document.activeElement === retry;
 
   try {
-    const response = globalThis.iqtestStatic
-      ? await globalThis.iqtestStatic.check(key, models)
-      : await fetch("./api/check", {
-          ...requestOptions,
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${key}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ models }),
-        });
-    const data = await readJSON(response);
-    if (!response.ok) {
-      showFormError(serverError(data?.error, key) || `检测请求失败（HTTP ${response.status}），请稍后重试。`);
-      outputStatus.textContent = "未收到本轮检测结果。";
-      return;
+    const response = await fetch(`./api/history?page=${page}`, {
+      method: "GET",
+      credentials: "omit",
+      mode: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = validate(await response.json());
+    if (request !== pending) return;
+    const previousPage = snapshot?.page;
+    render(data);
+    snapshot = data;
+    errorNotice.hidden = true;
+    errorMessage.textContent = "";
+    if (!quiet && previousPage && previousPage !== data.page) {
+      historyTitle.focus({ preventScroll: true });
+      window.scrollTo(0, window.scrollY + historyTitle.getBoundingClientRect().top - 12);
+    } else if (resumeFocus && document.activeElement === retry) {
+      historyTitle.focus();
     }
-
-    const results = data?.results;
-    if (!Array.isArray(results) || results.length !== models.length ||
-        !results.every((result) => models.includes(result?.model) && statusLabels.has(result.status)) ||
-        new Set(results.map((result) => result.model)).size !== models.length) {
-      showFormError("检测服务返回了无法识别的结果，请稍后重试。");
-      outputStatus.textContent = "未收到有效的检测结果。";
-      return;
-    }
-    resultList.replaceChildren(...results.map((result) => renderResult(result, key)));
-    resultList.hidden = false;
-    emptyArt.hidden = true;
-    outputStatus.textContent = `检测完成，已收到 ${results.length} 个模型的结果。`;
   } catch {
-    showFormError("无法完成检测请求，请检查网络后重试。");
-    outputStatus.textContent = "未收到本轮检测结果。";
+    if (request !== pending) return;
+    retryPage = page;
+    const message = snapshot ? "暂时无法更新记录，仍显示上次加载的结果。" : "暂时无法加载检测记录，请重试。";
+    if (errorMessage.textContent !== message) errorMessage.textContent = message;
+    errorNotice.hidden = false;
+    if (!snapshot) historyState.hidden = true;
   } finally {
-    runningCheck = false;
-    modelFieldset.disabled = false;
-    keyInput.readOnly = false;
-    runButton.removeAttribute("aria-disabled");
-    runLabel.textContent = "开始检测";
-    resultsArea.setAttribute("aria-busy", "false");
+    clearTimeout(deadline);
+    if (request === pending) {
+      request = null;
+      updateControls();
+      queueRefresh();
+    }
   }
 }
 
-form.addEventListener("submit", checkModels);
-retryConfig.addEventListener("click", loadConfig);
-modelOptions.addEventListener("change", () => {
-  updateSelection();
-  showFormError("");
+previous.addEventListener("click", () => {
+  if (previous.getAttribute("aria-disabled") === "false") loadPage(snapshot.page - 1);
 });
-keyInput.addEventListener("input", () => showFormError(""));
-window.addEventListener("pagehide", () => { keyInput.value = ""; });
-loadConfig();
+next.addEventListener("click", () => {
+  if (next.getAttribute("aria-disabled") === "false") loadPage(snapshot.page + 1);
+});
+retry.addEventListener("click", () => {
+  if (retry.getAttribute("aria-disabled") === "false") loadPage(retryPage);
+});
+document.addEventListener("visibilitychange", queueRefresh);
+loadPage(1);

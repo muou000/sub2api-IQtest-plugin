@@ -1,38 +1,35 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"local.sub2api/iqtest/internal/modeltrace"
 )
 
-func TestCheckThroughMockGateway(t *testing.T) {
-	const key = "sk-example-test"
-	// This synthetic response is only for testing request/response plumbing.
+func TestScheduledProbesAndDisplay(t *testing.T) {
+	const key = "sk-example-scheduler-test"
 	text := strings.TrimSuffix(strings.Repeat("32,17,79,201,5,355,51,2,124,258,", 34), ",")
 	prediction, err := modeltrace.ModelTracePredict(text, 332)
 	if err != nil {
 		t.Fatal(err)
 	}
-	theOtherModel := "gpt-5.4"
-	if theOtherModel == prediction.Model {
-		theOtherModel = "gpt-5.5"
-	}
-	models := []string{prediction.Model, theOtherModel, "gpt-5.6-sol"}
-	if models[2] == prediction.Model {
-		models[2] = "gpt-6-astra"
-	}
-	started := make(chan struct{}, len(models))
+	const rejectedModel = "gpt-6-astra"
+	var calls atomic.Int32
+	started := make(chan string, 8)
 	unblock := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("X-Forwarded-For") != "203.0.113.1" || r.Header.Get("Cookie") != "" {
+		calls.Add(1)
+		if r.Method != "POST" || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("X-Forwarded-For") != "" {
 			t.Error("gateway request method, path or headers differ")
 		}
 		var payload struct {
@@ -44,104 +41,187 @@ func TestCheckThroughMockGateway(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !payload.Stream || payload.Store == nil || *payload.Store || len(payload.Input) != 1 || payload.Input[0].Role != "user" || !strings.Contains(payload.Input[0].Content, "355") {
 			t.Error("unexpected challenge body")
 		}
-		started <- struct{}{}
+		started <- payload.Model
 		select {
 		case <-unblock:
 		case <-r.Context().Done():
 			return
 		}
-		if payload.Model == models[2] {
-			w.Header().Set("Content-Type", "application/json")
+		if payload.Model == rejectedModel {
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, key) // Ensure raw gateway content stays out of the response.
+			fmt.Fprint(w, key)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\ndata: {\"type\":\"response.completed\"}\n\n", text)
 	}))
 	defer upstream.Close()
-	app := newApplication(models, newGateway(upstream.URL+"/v1/responses", 4*time.Second))
-	app.trustedProxy = netip.MustParseAddr("192.0.2.1")
-	body, _ := json.Marshal(map[string][]string{"models": models})
-	makeRequest := func() *http.Request {
-		r := httptest.NewRequest(http.MethodPost, pagePath+"api/check", strings.NewReader(string(body)))
-		r.RemoteAddr = "192.0.2.1:30100"
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Authorization", "Bearer "+key)
-		r.Header.Set("X-IQTest-Client-IP", "203.0.113.1")
-		r.Header.Set("X-Forwarded-For", "198.51.100.99")
-		r.Header.Set("Cookie", "session=example")
-		return r
+	path := filepath.Join(t.TempDir(), "history.json")
+	store, err := openHistory(path, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
 	}
-	resultHTTP := make(chan *httptest.ResponseRecorder, 1)
+	cfg := config{apiKey: key, models: []string{"gpt-5.4", rejectedModel}, interval: 100 * time.Millisecond, window: time.Hour}
+	runner := newScheduler(cfg, newGateway(upstream.URL+"/v1/responses", 4*time.Second), store, time.Now())
+	app := &application{runner: runner}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	go func() {
-		w := httptest.NewRecorder()
-		app.ServeHTTP(w, makeRequest())
-		resultHTTP <- w
+		defer close(done)
+		runner.loop(ctx)
 	}()
+	defer func() { cancel(); <-done }()
+
 	deadline := time.After(3 * time.Second)
-	for range models {
+	for range cfg.models {
 		select {
 		case <-started:
 		case <-deadline:
-			close(unblock)
-			t.Fatal("selected models did not start in parallel")
+			t.Fatal("scheduled models did not start in parallel")
 		}
 	}
-	concurrent := httptest.NewRecorder()
-	app.ServeHTTP(concurrent, makeRequest())
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, pagePath+"api/history", nil)
+	app.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"running":true`) || strings.Contains(w.Body.String(), key) {
+		t.Fatal("history endpoint did not show the in-progress scheduled round safely")
+	}
+	if calls.Load() != 2 {
+		t.Fatal("viewing the page triggered a probe")
+	}
 	close(unblock)
-	if concurrent.Code != http.StatusTooManyRequests {
-		t.Errorf("concurrent request for same key returned %d", concurrent.Code)
+
+	waitUntil(t, func() bool { return runner.snapshot(1).TotalRuns >= 2 })
+	cancel()
+	<-done
+	w = httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, pagePath+"api/history", nil))
+	var snapshot historySnapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &snapshot); err != nil || snapshot.TotalRuns < 2 || strings.Contains(w.Body.String(), key) {
+		t.Fatalf("unexpected history response: %v", err)
 	}
-	w := <-resultHTTP
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), key) {
-		t.Fatalf("unexpected check response status or credential exposure, status %d", w.Code)
+	last := snapshot.Records[0]
+	previous := snapshot.Records[1]
+	if last.StartedAt.Sub(previous.CompletedAt) < cfg.interval {
+		t.Errorf("interval was not measured from the preceding completed round")
 	}
-	var bodyResult struct{ Results []checkResult }
-	if err := json.Unmarshal(w.Body.Bytes(), &bodyResult); err != nil || len(bodyResult.Results) != len(models) {
-		t.Fatalf("unexpected result shape: %v", err)
-	}
-	want := []string{"match", "mismatch", "error"}
+	wantFirst := "mismatch"
 	if prediction.Probability < minConfidence {
-		want[0], want[1] = "inconclusive", "inconclusive"
+		wantFirst = "inconclusive"
+	} else if prediction.Model == cfg.models[0] {
+		wantFirst = "match"
 	}
-	for i, res := range bodyResult.Results {
-		if res.Model != models[i] || res.Status != want[i] {
-			t.Errorf("result %d = %+v, want %s %s", i, res, models[i], want[i])
+	if len(last.Results) != 2 || last.Results[0].Model != cfg.models[0] || last.Results[0].Status != wantFirst || last.Results[1].Model != rejectedModel || last.Results[1].Status != "error" {
+		t.Errorf("unexpected results: %#v", last.Results)
+	}
+	reloaded, err := openHistory(path, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, count := reloaded.page(time.Now().Add(-time.Hour), 1); count != snapshot.TotalRuns {
+		t.Fatalf("restart loaded %d records, want %d", count, snapshot.TotalRuns)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), key) {
+		t.Fatal("history file read failed or contains the API key")
+	}
+}
+
+func TestHistoryWindowAndPagination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Hour)
+	store, err := openHistory(path, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := historyPageSize + 2; i >= 0; i-- {
+		completed := now.Add(-time.Duration(i) * time.Minute)
+		if err := store.add(runRecord{StartedAt: completed.Add(-time.Second), CompletedAt: completed}, cutoff); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records, page, total := store.page(cutoff, 50)
+	if page != 2 || len(records) != 3 || total != historyPageSize+3 || !records[0].CompletedAt.Equal(now.Add(-time.Duration(historyPageSize)*time.Minute)) {
+		t.Fatalf("invalid last page: %d (%d records of %d)", page, len(records), total)
+	}
+	pruned, err := openHistory(path, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, total := pruned.page(cutoff, 1); total != 0 || !pruned.latestCompleted().Equal(now) {
+		t.Fatal("expired records were retained or last completion metadata was lost")
+	}
+	cfg := config{models: []string{"gpt-5.4"}, interval: 30 * time.Minute, window: time.Hour}
+	resumed := newScheduler(cfg, nil, pruned, now.Add(time.Second)).snapshot(1)
+	if resumed.NextRunAt == nil || !resumed.NextRunAt.Equal(now.Add(cfg.interval)) {
+		t.Fatal("restart did not resume the schedule after pruning")
+	}
+}
+
+func TestHistoryRejectsUnrelatedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unrelated.json")
+	const original = `{"other_service":"example"}`
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openHistory(path, time.Now()); err == nil {
+		t.Fatal("expected invalid history to be rejected")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != original {
+		t.Fatal("invalid history file was modified")
+	}
+}
+
+func TestReadOnlyRoutesAndCleanMenuURL(t *testing.T) {
+	app := &application{}
+	for _, test := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPost, pagePath + "api/check", http.StatusMethodNotAllowed},
+		{http.MethodPost, pagePath + "api/history", http.StatusMethodNotAllowed},
+		{http.MethodGet, pagePath + "api/check", http.StatusNotFound},
+		{http.MethodGet, pagePath + "api/config", http.StatusNotFound},
+		{http.MethodGet, pagePath + "api/history?page=-1", http.StatusBadRequest},
+		{http.MethodGet, pagePath + "?token=fake-session-token&ui_mode=embedded", http.StatusSeeOther},
+	} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(test.method, test.path, nil))
+		if w.Code != test.status {
+			t.Errorf("%s %s status = %d, want %d", test.method, test.path, w.Code, test.status)
+		}
+		if test.status == http.StatusSeeOther && (w.Header().Get("Location") != pagePath || w.Header().Get("Referrer-Policy") != "no-referrer") {
+			t.Errorf("menu launch parameters were not cleared: %s", w.Header().Get("Location"))
 		}
 	}
 }
 
-func TestRequestValidation(t *testing.T) {
-	app := newApplication([]string{"gpt-5.4"}, nil)
-	for _, tt := range []struct {
-		name, auth, body, site string
-		want                   int
-	}{
-		{"missing key", "", `{"models":["gpt-5.4"]}`, "", http.StatusUnauthorized},
-		{"origin", "Bearer fake", `{"models":["gpt-5.4"]}`, "cross-site", http.StatusForbidden},
-		{"arbitrary gateway", "Bearer fake", `{"models":["gpt-5.4"],"url":"https://example.com"}`, "", http.StatusBadRequest},
-		{"unknown model", "Bearer fake", `{"models":["gpt-6-astra"]}`, "", http.StatusBadRequest},
-		{"duplicate model", "Bearer fake", `{"models":["gpt-5.4","gpt-5.4"]}`, "", http.StatusBadRequest},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, pagePath+"api/check", strings.NewReader(tt.body))
-			r.Header.Set("Authorization", tt.auth)
-			r.Header.Set("Sec-Fetch-Site", tt.site)
-			r.Header.Set("Content-Type", "application/json")
-			w := httptest.NewRecorder()
-			app.ServeHTTP(w, r)
-			if w.Code != tt.want {
-				t.Errorf("HTTP %d, want %d", w.Code, tt.want)
-			}
-		})
+func TestConfigValidation(t *testing.T) {
+	env := map[string]string{
+		"IQTEST_SUB2API_URL": "http://localhost:8080/v1/",
+		"IQTEST_API_KEY":     "example-test-key",
+		"IQTEST_MODELS":      "gpt-5.4, gpt-5.5, gpt-5.4",
+	}
+	readEnv := func(name string) string { return env[name] }
+	cfg, err := loadConfig(readEnv)
+	if err != nil || cfg.endpoint != "http://localhost:8080/v1/responses" || cfg.interval != 30*time.Minute || cfg.window != 168*time.Hour || len(cfg.models) != 2 {
+		t.Fatalf("expected valid config with defaults and deduplicated models: %v", err)
+	}
+	env["IQTEST_INTERVAL"] = "-1m"
+	if _, err := loadConfig(readEnv); err == nil || !strings.Contains(err.Error(), "IQTEST_INTERVAL") {
+		t.Error("negative interval was accepted")
+	}
+	env["IQTEST_API_KEY"] = "invalid test key"
+	if _, err := loadConfig(readEnv); err == nil || strings.Contains(err.Error(), env["IQTEST_API_KEY"]) {
+		t.Error("invalid credential should be rejected without echoing its value")
 	}
 }
 
 func TestResponseFormats(t *testing.T) {
 	const delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1, 2, 3\"}\n\n"
-	for _, tt := range []struct {
+	for _, test := range []struct {
 		name, media, body, text string
 		unusable                bool
 	}{
@@ -150,16 +230,28 @@ func TestResponseFormats(t *testing.T) {
 		{"SSE truncation", "text/event-stream", delta + "data: {\"type\":\"response.output_text.done\"}\n\n", "", true},
 		{"SSE failed", "text/event-stream", delta + "data: {\"type\":\"response.failed\"}\n\ndata: [DONE]\n\n", "", true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			w.Header().Set("Content-Type", tt.media)
-			fmt.Fprint(w, tt.body)
+			w.Header().Set("Content-Type", test.media)
+			fmt.Fprint(w, test.body)
 			resp := w.Result()
 			defer resp.Body.Close()
 			got, err := responseText(resp)
-			if (err != nil) != tt.unusable || got != tt.text {
+			if (err != nil) != test.unusable || got != test.text {
 				t.Errorf("text = %q, err = %v", got, err)
 			}
 		})
 	}
+}
+
+func waitUntil(t *testing.T, condition func() bool) {
+	t.Helper()
+	end := time.Now().Add(4 * time.Second)
+	for time.Now().Before(end) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for scheduled rounds")
 }

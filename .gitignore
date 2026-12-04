@@ -1,3 +1,8 @@
 /dist/
 /sub2api-iqtest
 /sub2api-iqtest.exe
+/.env
+/iqtest.env
+/iqtest-history.json
+/iqtest-history.json.*
+**/__pycache__/
