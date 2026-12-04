@@ -252,9 +252,9 @@ async function verifySavedConfig(config) {
   }
 }
 
-async function saveConfig(event) {
-  event.preventDefault();
+async function saveConfig() {
   if (!configLoaded || loading || saving || verifying || disposed) return;
+  if (!form.reportValidity()) return;
 
   const ids = splitValues(fields.group_ids.value).map(normalizeGroupID);
   if (ids.includes(null)) {
@@ -434,7 +434,8 @@ function cleanup() {
   pending.clear();
 }
 
-form.addEventListener("submit", saveConfig);
+// Sub2API's sandbox omits allow-forms, so the browser suppresses submit events.
+saveButton.addEventListener("click", saveConfig);
 reloadButton.addEventListener("click", loadConfig);
 verifyButton.addEventListener("click", () => {
   if (unconfirmedConfig && !loading && !saving && !verifying && !disposed) void verifySavedConfig(unconfirmedConfig);

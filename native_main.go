@@ -20,7 +20,7 @@ import (
 
 const (
 	nativeID         = "local.muou000.sub2api-iqtest"
-	nativeVersion    = "0.4.0"
+	nativeVersion    = "0.4.1"
 	nativeCapability = "openai.oauth.outbound_transport.v1"
 	defaultModel     = "gpt-6-sol"
 )

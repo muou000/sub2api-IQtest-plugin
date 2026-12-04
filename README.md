@@ -6,7 +6,7 @@
 
 ## 安装原生插件
 
-v0.4.0 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。从 v0.3.0 升级时，在「插件管理」停用旧插件，再上传同 ID 的新包并启用。保持原来的历史文件路径可继续查看旧记录。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.0/sub2api-iqtest-0.4.0.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.0/sub2api-iqtest-0.4.0.trusted-publisher.yaml)
+v0.4.1 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。升级时，在「插件管理」停用旧插件，再上传同 ID 的新包并启用。保持原来的历史文件路径可继续查看旧记录。 [下载安装包](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.1/sub2api-iqtest-0.4.1.s2plugin) · [发布者公钥](https://github.com/muou000/sub2api-IQtest-plugin/releases/download/v0.4.1/sub2api-iqtest-0.4.1.trusted-publisher.yaml)
 
 1. 将随包提供的 `trusted-publisher.yaml` 中的发布者公钥合并到 Sub2API 主配置的 `plugins.trusted_publishers` 下，保留现有发布者条目。重启 Sub2API 以加载配置。
 2. 在「插件管理」上传 `.s2plugin`，核对签名状态，再启用插件。Sub2API v0.2.27 只允许同时启用一个 OpenAI OAuth 出站插件，灰度比例最低为 1%。命中灰度的请求会由本插件转发。首次部署可用 1% 检查 OAuth 链路。 [原生插件能力](https://github.com/Wei-Shaw/sub2api/blob/v0.2.27/backend/pkg/pluginapi/README.md)
@@ -64,7 +64,7 @@ v0.4.0 原生包适用于 Linux AMD64 和 ARM64 上的 Sub2API v0.2.27。从 v0.
 
 ## 从旧版本升级
 
-1. 停止旧独立服务或在插件管理中停用 v0.3.0。上传并启用 v0.4.0，在插件配置页指定旧历史文件路径时可保留记录。保存时会移除旧配置中的密钥和网关地址。
+1. 停止旧独立服务或在插件管理中停用旧插件。上传并启用 v0.4.1，在插件配置页指定旧历史文件路径时可保留记录。保存时会移除旧配置中的密钥和网关地址。
 2. 确认 Nginx 的 `/iqtest/` 规则转发到新插件的报告端口，并清理菜单访问附带的登录参数。 [Nginx 示例](deploy/nginx-iqtest.conf)
 3. 原菜单可继续使用同源 `/iqtest/` URL。仍在使用 `md:iqtest` 的站点可将其改成完整同源 HTTPS 地址。报告把旧记录标记为旧版历史，新记录按分组显示。
 
